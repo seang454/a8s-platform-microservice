@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "redis.fullname" . }}-config
+  labels:
+    app.kubernetes.io/name: {{ include "redis.name" . }}
+    helm.sh/chart: {{ include "redis.chart" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  redis.conf: |-
+    bind 0.0.0.0
+    protected-mode {{ if .Values.redis.password }}yes{{ else }}no{{ end }}
+    {{- if .Values.redis.password }}
+    requirepass {{ .Values.redis.password }}
+    {{- end }}
+    appendonly {{ .Values.redis.appendonly }}
+    dir /data
+    {{- if .Values.redis.maxmemory }}
+    maxmemory {{ .Values.redis.maxmemory }}
+    {{- end }}
+    {{- if .Values.redis.maxmemoryPolicy }}
+    maxmemory-policy {{ .Values.redis.maxmemoryPolicy }}
+    {{- end }}

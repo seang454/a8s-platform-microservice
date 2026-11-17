@@ -1,0 +1,88 @@
+traefik:
+  fullnameOverride: traefik-db-gateway
+  hostNetwork: true
+  deployment:
+    kind: DaemonSet
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  service:
+    type: ClusterIP
+  providers:
+    kubernetesCRD:
+      enabled: true
+      allowCrossNamespace: true
+    kubernetesIngress:
+      enabled: false
+  ingressClass:
+    enabled: false
+  gateway:
+    enabled: false
+  gatewayClass:
+    enabled: false
+  ports:
+    traefik:
+      expose:
+        default: false
+    web:
+      expose:
+        default: false
+    websecure:
+      expose:
+        default: false
+    metrics:
+      port: 9101
+      exposedPort: 9101
+      expose:
+        default: false
+    pgsql:
+      port: 15432
+      exposedPort: 15432
+      hostPort: 15432
+      protocol: TCP
+      expose:
+        default: true
+    mysql:
+      port: 13306
+      exposedPort: 13306
+      hostPort: 13306
+      protocol: TCP
+      expose:
+        default: true
+    mongodb:
+      port: 17017
+      exposedPort: 17017
+      hostPort: 17017
+      protocol: TCP
+      expose:
+        default: true
+    redis:
+      port: 16379
+      exposedPort: 16379
+      hostPort: 16379
+      protocol: TCP
+      expose:
+        default: true
+    cassandra:
+      port: 19042
+      exposedPort: 19042
+      hostPort: 19042
+      protocol: TCP
+      expose:
+        default: true
+    oracle:
+      port: 11521
+      exposedPort: 11521
+      hostPort: 11521
+      protocol: TCP
+      expose:
+        default: true
+    mssql:
+      port: 11433
+      exposedPort: 11433
+      hostPort: 11433
+      protocol: TCP
+      expose:
+        default: true

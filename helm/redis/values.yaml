@@ -1,0 +1,32 @@
+image:
+  repository: redis
+  tag: 7.4.2-alpine
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: NodePort
+  port: 6379
+  nodePort: 30379
+
+persistence:
+  enabled: true
+  size: 8Gi
+  storageClass: "" # Empty means use default storage class
+
+resources:
+  limits:
+    cpu: "500m"
+    memory: "256Mi"
+  requests:
+    cpu: "50m"
+    memory: "64Mi"
+
+redis:
+  password: "" # Set to a strong password in production
+  # AOF ensures data durability across restarts
+  appendonly: "yes"
+  maxmemory: "200mb"
+  maxmemoryPolicy: "allkeys-lru"
