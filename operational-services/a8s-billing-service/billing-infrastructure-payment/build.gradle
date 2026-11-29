@@ -1,3 +1,8 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-billing-service:billing-domain:billing-application-service')
+    api 'com.stripe:stripe-java:24.23.0'
+    api 'kh.gov.nbc.bakong_khqr:sdk-java:1.0.0.16'
+    api 'com.google.zxing:core:3.5.3'
+    api 'com.itextpdf:kernel:7.2.6'
+    api 'com.itextpdf:layout:7.2.6'
 }

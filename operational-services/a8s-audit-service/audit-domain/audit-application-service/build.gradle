@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-audit-service:audit-domain:audit-domain-core')
+    api project(':operational-services:a8s-audit-service:audit-api')
 }

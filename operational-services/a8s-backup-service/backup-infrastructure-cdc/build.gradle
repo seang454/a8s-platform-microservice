@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-backup-service:backup-domain:backup-application-service')
+    api 'io.debezium:debezium-api:2.7.3.Final'
+    api 'io.debezium:debezium-embedded:2.7.3.Final'
 }

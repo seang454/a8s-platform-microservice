@@ -2,5 +2,72 @@ server:
   port: 20267
 
 spring:
+  main:
+    allow-circular-references: true
   application:
-    name: secret-main
+    name: secret-manager-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${DB_HOST:100.105.135.56}:${DB_PORT:16851}/db_a8s_secret
+    username: itpusr
+    password: itp@168
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  cloud:
+    vault:
+      uri: ${VAULT_URI:http://100.105.135.56:8200}
+      token: ${VAULT_TOKEN:myroot}
+      connection-timeout: 5000
+      read-timeout: 15000
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info
+
+# Axon Framework CQRS Command Bus & Event Store
+axon:
+  axonserver:
+    enabled: false
+  serializer:
+    general: jackson
+    events: jackson
+    messages: jackson

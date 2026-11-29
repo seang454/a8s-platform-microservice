@@ -1,3 +1,6 @@
 dependencies {
-    // dependencies
+    implementation project(':dev-tools:a8s-dns-ingress-service:dns-domain:dns-application-service')
+    implementation project(':dev-tools:a8s-dns-ingress-service:dns-api')
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
 }

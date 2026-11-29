@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-domain:dbaas-command-application-service')
+    api project(':common-libraries:a8s-common-events')
+    api 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
 }

@@ -1,0 +1,19 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-add-agent-columns
+      author: antigravity
+      changes:
+        - addColumn:
+            tableName: clusters
+            columns:
+              - column:
+                  name: connection_mode
+                  type: VARCHAR(30)
+                  defaultValue: KUBECONFIG
+              - column:
+                  name: agent_token
+                  type: VARCHAR(128)
+        - addUniqueConstraint:
+            tableName: clusters
+            columnNames: agent_token
+            constraintName: uq_clusters_agent_token

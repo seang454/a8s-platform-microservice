@@ -1,3 +1,6 @@
 dependencies {
-    // dependencies
+    implementation project(':operational-services:a8s-security-scanner:security-domain:security-application-service')
+    implementation project(':operational-services:a8s-security-scanner:security-api')
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
 }

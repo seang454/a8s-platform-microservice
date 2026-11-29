@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':dev-tools:a8s-secret-manager-service:secret-domain:secret-application-service')
+    api 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
 }

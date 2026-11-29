@@ -1,14 +1,18 @@
-plugins {
-    id 'java'
-    id 'org.springframework.boot'
-    id 'io.spring.dependency-management'
-}
 dependencies {
+    implementation project(':core-services:a8s-orchestrator-service:orchestrator-api')
     implementation project(':core-services:a8s-orchestrator-service:orchestrator-application')
     implementation project(':core-services:a8s-orchestrator-service:orchestrator-dataaccess')
     implementation project(':core-services:a8s-orchestrator-service:orchestrator-infrastructure-cicd')
     implementation project(':core-services:a8s-orchestrator-service:orchestrator-message')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
+    implementation project(':common-libraries:a8s-common-core')
+    implementation project(':common-libraries:a8s-common-events')
+
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-liquibase'
+    runtimeOnly 'org.postgresql:postgresql'
     implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
     implementation 'org.springframework.cloud:spring-cloud-starter-config'
 }

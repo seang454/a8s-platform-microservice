@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.OAuth2TokenFormat;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -32,6 +33,27 @@ public class SecurityInit {
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final JpaRegisteredClientRepository jpaRegisteredClientRepository;
+    private final JdbcTemplate jdbcTemplate;
+
+    @PostConstruct
+    public void updateTableSchema() {
+        try {
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN state TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN attributes TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN authorization_code_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN access_token_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN refresh_token_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN oidc_id_token_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN oidc_id_token_claims TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN user_code_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN device_code_metadata TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN authorized_scopes TYPE TEXT");
+            jdbcTemplate.execute("ALTER TABLE authorizations ALTER COLUMN access_token_scopes TYPE TEXT");
+            log.info("Successfully ensured all authorizations columns are TEXT type in database.");
+        } catch (Exception ex) {
+            log.warn("Could not alter authorizations columns (may already be updated or table not ready): {}", ex.getMessage());
+        }
+    }
 
     @PostConstruct
     public void init() {
@@ -118,6 +140,14 @@ public class SecurityInit {
                     uris.add("http://localhost:9999/login/oauth2/code/itp-standard");
                     uris.add("http://localhost:9090");
                     uris.add("https://cstad.edu.kh/");
+                    uris.add("http://localhost:3000/api/auth/callback/keycloak");
+                    uris.add("http://localhost:9990/api/auth/callback/keycloak");
+                    uris.add("http://127.0.0.1:3000/api/auth/callback/keycloak");
+                    uris.add("http://127.0.0.1:9990/api/auth/callback/keycloak");
+                    uris.add("http://localhost:3000/api/auth/oauth2/callback/keycloak");
+                    uris.add("http://localhost:9990/api/auth/oauth2/callback/keycloak");
+                    uris.add("http://127.0.0.1:3000/api/auth/oauth2/callback/keycloak");
+                    uris.add("http://127.0.0.1:9990/api/auth/oauth2/callback/keycloak");
                 })
                 .postLogoutRedirectUris(uris -> {
                     uris.add("http://localhost:9090");
@@ -204,24 +234,32 @@ public class SecurityInit {
 
         RegisteredClient registeredClient = jpaRegisteredClientRepository.findByClientId("itp-standard");
         log.info("Registered client: {}", registeredClient);
+        if (registeredClient != null) {
+            itpStandard = RegisteredClient.from(itpStandard)
+                    .id(registeredClient.getId())
+                    .build();
+        }
 
         RegisteredClient registeredClient2 = jpaRegisteredClientRepository.findByClientId("itp-frontbff");
         log.info("Registered client 2: {}", registeredClient2);
+        if (registeredClient2 != null) {
+            itpFrontBff = RegisteredClient.from(itpFrontBff)
+                    .id(registeredClient2.getId())
+                    .build();
+        }
 
         RegisteredClient registeredClient3 = jpaRegisteredClientRepository.findByClientId("itp-adminbff");
         log.info("Registered client 3: {}", registeredClient3);
-
-        if (registeredClient == null) {
-            jpaRegisteredClientRepository.save(itpStandard);
+        if (registeredClient3 != null) {
+            itpAdminBff = RegisteredClient.from(itpAdminBff)
+                    .id(registeredClient3.getId())
+                    .build();
         }
 
-        if (registeredClient2 == null) {
-            jpaRegisteredClientRepository.save(itpFrontBff);
-        }
-
-        if (registeredClient3 == null) {
-            jpaRegisteredClientRepository.save(itpAdminBff);
-        }
+        jpaRegisteredClientRepository.save(itpStandard);
+        jpaRegisteredClientRepository.save(itpFrontBff);
+        jpaRegisteredClientRepository.save(itpAdminBff);
+        log.info("Updated and saved OAuth2 clients: itp-standard, itp-frontbff, itp-adminbff");
 
     }
 

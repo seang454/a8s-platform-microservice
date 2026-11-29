@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-backup-service:backup-domain:backup-application-service')
+    api 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
 }

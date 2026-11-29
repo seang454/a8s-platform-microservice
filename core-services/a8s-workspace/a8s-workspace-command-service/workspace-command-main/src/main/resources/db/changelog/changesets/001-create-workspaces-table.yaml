@@ -1,0 +1,54 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-create-workspaces-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: workspaces
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: name
+                  type: VARCHAR(100)
+                  constraints:
+                    unique: true
+                    nullable: false
+              - column:
+                  name: namespace
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: service_account_name
+                  type: VARCHAR(100)
+              - column:
+                  name: storage_pvc_name
+                  type: VARCHAR(100)
+              - column:
+                  name: kubernetes_certificate_secret_name
+                  type: VARCHAR(100)
+              - column:
+                  name: kubernetes_group_name
+                  type: VARCHAR(100)
+              - column:
+                  name: kubernetes_user_name
+                  type: VARCHAR(100)
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE

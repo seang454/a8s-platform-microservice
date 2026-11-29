@@ -2,5 +2,75 @@ server:
   port: 20270
 
 spring:
+  main:
+    allow-circular-references: true
   application:
-    name: billing-main
+    name: billing-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  # ACID Financial Ledger Datasource
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${DB_HOST:100.105.135.56}:${DB_PORT:16851}/db_a8s_billing
+    username: itpusr
+    password: itp@168
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  cloud:
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info
+
+# Axon Framework CQRS Command Bus & Event Store
+axon:
+  axonserver:
+    enabled: false
+  serializer:
+    general: jackson
+    events: jackson
+    messages: jackson

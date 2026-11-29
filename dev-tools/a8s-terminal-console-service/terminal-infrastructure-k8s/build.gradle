@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':dev-tools:a8s-terminal-console-service:terminal-domain:terminal-application-service')
+    api 'io.fabric8:kubernetes-client:6.13.4'
 }

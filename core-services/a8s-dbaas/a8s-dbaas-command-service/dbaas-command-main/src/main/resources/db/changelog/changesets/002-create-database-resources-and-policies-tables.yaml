@@ -1,0 +1,178 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-create-database-resources-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: database_resources
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: deployment_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: cpu_request
+                  type: VARCHAR(50)
+              - column:
+                  name: mem_request
+                  type: VARCHAR(50)
+              - column:
+                  name: cpu_limit
+                  type: VARCHAR(50)
+              - column:
+                  name: mem_limit
+                  type: VARCHAR(50)
+              - column:
+                  name: resource_profile
+                  type: VARCHAR(50)
+
+  - changeSet:
+      id: 002-create-database-instances-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: database_instances
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: cluster_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: engine
+                  type: VARCHAR(50)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: database_version
+                  type: VARCHAR(64)
+              - column:
+                  name: database_name
+                  type: VARCHAR(120)
+              - column:
+                  name: database_username
+                  type: VARCHAR(120)
+              - column:
+                  name: storage_size
+                  type: VARCHAR(50)
+              - column:
+                  name: storage_class
+                  type: VARCHAR(100)
+              - column:
+                  name: port
+                  type: INT
+              - column:
+                  name: external_access_enabled
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+              - column:
+                  name: tls_enabled
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+
+  - changeSet:
+      id: 002-create-database-backup-policies-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: database_backup_policies
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: deployment_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: enabled
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+              - column:
+                  name: destination_path
+                  type: VARCHAR(255)
+              - column:
+                  name: retention_policy
+                  type: VARCHAR(100)
+              - column:
+                  name: schedule
+                  type: VARCHAR(100)
+              - column:
+                  name: last_backup_at
+                  type: TIMESTAMP WITH TIME ZONE
+              - column:
+                  name: last_backup_status
+                  type: VARCHAR(32)
+
+  - changeSet:
+      id: 002-create-database-backup-runs-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: database_backup_runs
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: deployment_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: trigger_type
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: backup_type
+                  type: VARCHAR(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: file_path
+                  type: VARCHAR(500)
+              - column:
+                  name: file_size_bytes
+                  type: BIGINT
+              - column:
+                  name: status
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: started_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: completed_at
+                  type: TIMESTAMP WITH TIME ZONE
+              - column:
+                  name: message
+                  type: VARCHAR(2000)

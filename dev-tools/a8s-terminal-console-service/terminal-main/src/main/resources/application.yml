@@ -3,4 +3,43 @@ server:
 
 spring:
   application:
-    name: terminal-main
+    name: terminal-console-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  # Document Database (Session Audits & Terminal Logs)
+  data:
+    mongodb:
+      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:100.105.135.56}:${MONGO_PORT:27017}/a8s_terminal_db?authSource=admin
+      auto-index-creation: true
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info

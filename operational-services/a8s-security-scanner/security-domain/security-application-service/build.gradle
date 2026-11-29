@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-security-scanner:security-domain:security-domain-core')
+    api project(':operational-services:a8s-security-scanner:security-api')
+    api 'org.springframework:spring-tx'
 }

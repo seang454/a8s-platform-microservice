@@ -1,5 +1,6 @@
 plugins { id 'java-library' }
 dependencies {
+    api 'org.springframework:spring-tx'
     api project(':core-services:a8s-workspace:a8s-workspace-command-service:workspace-command-domain:workspace-command-domain-core')
     api project(':core-services:a8s-workspace:a8s-workspace-api')
 }

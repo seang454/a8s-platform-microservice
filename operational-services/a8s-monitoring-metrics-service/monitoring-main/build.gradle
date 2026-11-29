@@ -1,14 +1,17 @@
-plugins {
-    id 'java'
-    id 'org.springframework.boot'
-    id 'io.spring.dependency-management'
-}
 dependencies {
+    implementation project(':operational-services:a8s-monitoring-metrics-service:monitoring-application')
+    implementation project(':operational-services:a8s-monitoring-metrics-service:monitoring-dataaccess')
+    implementation project(':operational-services:a8s-monitoring-metrics-service:monitoring-infrastructure-prometheus')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
     implementation project(':common-libraries:a8s-common-core')
+    implementation project(':common-libraries:a8s-common-events')
+
     implementation 'io.micrometer:micrometer-registry-prometheus'
-    implementation 'redis.clients:jedis:5.1.3'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    implementation 'redis.clients:jedis:5.1.3'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
     implementation 'org.springframework.cloud:spring-cloud-starter-config'
 }

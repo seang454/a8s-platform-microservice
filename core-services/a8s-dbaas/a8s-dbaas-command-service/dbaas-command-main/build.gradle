@@ -1,3 +1,32 @@
 dependencies {
-    // dependencies
+    // Internal Hexagonal Submodules & Shared Libraries
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-api')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-application')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-dataaccess')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-infrastructure-k8s')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-message')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
+    implementation project(':common-libraries:a8s-common-core')
+    implementation project(':common-libraries:a8s-common-events')
+
+    // Axon Framework & Event Sourcing (Fallback to PostgreSQL JPA & Kafka)
+    implementation 'org.axonframework:axon-spring-boot-starter:4.13.0'
+    implementation 'org.axonframework.extensions.kafka:axon-kafka-spring-boot-starter:4.12.0'
+
+    // Kubernetes Client
+    implementation 'io.fabric8:kubernetes-client:6.13.4'
+
+    // Spring Data JPA & PostgreSQL
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // Web MVC, Actuator & Liquibase
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-liquibase'
+
+    // Spring Cloud Edge & Foundation
+    implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
+    implementation 'org.springframework.cloud:spring-cloud-starter-config'
 }

@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-ai-copilot-service:ai-domain:ai-application-service')
+    implementation 'org.springframework.boot:spring-boot-starter-webclient'
 }

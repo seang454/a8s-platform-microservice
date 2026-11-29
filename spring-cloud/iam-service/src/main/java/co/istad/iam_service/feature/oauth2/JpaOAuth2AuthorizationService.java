@@ -1,6 +1,7 @@
 package co.istad.iam_service.feature.oauth2;
 
 import co.istad.iam_service.domain.Authorization;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.security.jackson.SecurityJacksonModules;
 import org.springframework.security.oauth2.core.*;
@@ -27,6 +28,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 @Component
+@Slf4j
 public class JpaOAuth2AuthorizationService implements OAuth2AuthorizationService {
     private final AuthorizationRepository authorizationRepository;
     private final RegisteredClientRepository registeredClientRepository;
@@ -59,7 +61,13 @@ public class JpaOAuth2AuthorizationService implements OAuth2AuthorizationService
     @Override
     public void save(OAuth2Authorization authorization) {
         Assert.notNull(authorization, "authorization cannot be null");
-        this.authorizationRepository.save(toEntity(authorization));
+        try {
+            this.authorizationRepository.save(toEntity(authorization));
+        } catch (Exception ex) {
+            log.error("Failed to save OAuth2Authorization id={}, client={}, principal={}: {}",
+                    authorization.getId(), authorization.getRegisteredClientId(), authorization.getPrincipalName(), ex.getMessage(), ex);
+            throw ex;
+        }
     }
 
     @Override
@@ -272,6 +280,7 @@ public class JpaOAuth2AuthorizationService implements OAuth2AuthorizationService
             return this.objectMapper.readValue(data, new TypeReference<>() {
             });
         } catch (Exception ex) {
+            log.error("JpaOAuth2AuthorizationService failed to parse data: {}", data, ex);
             throw new IllegalArgumentException(ex.getMessage(), ex);
         }
     }
@@ -280,6 +289,7 @@ public class JpaOAuth2AuthorizationService implements OAuth2AuthorizationService
         try {
             return this.objectMapper.writeValueAsString(metadata);
         } catch (Exception ex) {
+            log.error("JpaOAuth2AuthorizationService failed to serialize metadata: {}", metadata, ex);
             throw new IllegalArgumentException(ex.getMessage(), ex);
         }
     }

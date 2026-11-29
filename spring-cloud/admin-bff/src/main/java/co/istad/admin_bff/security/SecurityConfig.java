@@ -1,58 +1,70 @@
-package co.istad.dara.admin_bff.security;
+package co.istad.admin_bff.security;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.client.oidc.web.server.logout.OidcClientInitiatedServerLogoutSuccessHandler;
+import org.springframework.security.oauth2.client.registration.ReactiveClientRegistrationRepository;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.authentication.logout.ServerLogoutSuccessHandler;
 
 @Configuration
 @EnableWebFluxSecurity
 public class SecurityConfig {
 
     @Bean
-    public SecurityWebFilterChain webSecurity(ServerHttpSecurity http){
+    public SecurityWebFilterChain webSecurity(ServerHttpSecurity http,
+                                              ReactiveClientRegistrationRepository clientRegistrationRepository) {
 
         http.authorizeExchange(exchange -> exchange
-               .pathMatchers("/account/public/**").permitAll()
-                .pathMatchers("/").permitAll()
-//                // 👇 ADD THESE LINES to permit Next.js CSS, JS and static files:
-                .pathMatchers("/_next/**").permitAll()
-                .pathMatchers("/favicon.ico", "/**/*.svg", "/**/*.png", "/**/*.jpg").permitAll()
-                .anyExchange().authenticated()
+                // 1. Static assets and Next.js frontend scripts
+                .pathMatchers(
+                        "/_next/**",
+                        "/static/**",
+                        "/favicon.ico",
+                        "/**/*.css",
+                        "/**/*.js",
+                        "/**/*.svg",
+                        "/**/*.png",
+                        "/**/*.jpg",
+                        "/**/*.ico"
+                ).permitAll()
+
+                // 2. Monitoring & Public Landing Page
+                .pathMatchers("/", "/actuator/**").permitAll()
+
+                // 3. Admin session endpoints and proxied API calls require authentication
+                .pathMatchers("/auth/**", "/api/v1/**").authenticated()
+
+                // 4. Default: allow browser navigation to frontend pages (which can check auth client-side)
+                .anyExchange().permitAll()
         );
 
         http.csrf(ServerHttpSecurity.CsrfSpec::disable);
         http.formLogin(ServerHttpSecurity.FormLoginSpec::disable);
         http.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable);
-//        http.logout(ServerHttpSecurity.LogoutSpec::disable);
 
-//        http.oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()));
-
-        // =========================================================================
-        // NOTE: http.oauth2Login(Customizer.withDefaults())
-        // -------------------------------------------------------------------------
-        // By default, Spring Security RESERVES the exact URL path "/login" to render
-        // its built-in HTML page ("Login with OAuth 2.0" selection menu).
-        //
-        // Behavior Comparison:
-        // 1. /dashboard or /customers:
-        //    - NOT reserved by Spring.
-        //    - Matches .anyExchange().authenticated().
-        //    - Spring sees an unauthenticated request to a protected page, so it
-        //      IMMEDIATELY redirects the browser to the Identity Server on :9090.
-        //
-        // 2. /login:
-        //    - RESERVED by Spring Security default OAuth2 configuration.
-        //    - Instead of redirecting to :9090, Spring stops and displays its own
-        //      internal login provider selection page.
-        //
-        // To skip Spring's /login menu and redirect directly to :9090 from frontend:
-        //    Link directly to: /oauth2/authorization/itp-adminbff
-        // =========================================================================
+        // OAuth2 Login with IAM service
         http.oauth2Login(Customizer.withDefaults());
 
+        // Single Sign-Out (OIDC Logout) across BFF and IAM
+        http.logout(logoutSpec -> logoutSpec
+                .logoutSuccessHandler(oidcLogoutSuccessHandler(clientRegistrationRepository))
+        );
+
         return http.build();
+    }
+
+    /**
+     * OIDC Logout: Clears the Admin BFF session cookie and notifies IAM server (:9090)
+     * to invalidate the user session, providing a true Single Sign-Out.
+     */
+    private ServerLogoutSuccessHandler oidcLogoutSuccessHandler(ReactiveClientRegistrationRepository clientRegistrationRepository) {
+        OidcClientInitiatedServerLogoutSuccessHandler handler =
+                new OidcClientInitiatedServerLogoutSuccessHandler(clientRegistrationRepository);
+        handler.setPostLogoutRedirectUri("{baseUrl}");
+        return handler;
     }
 }

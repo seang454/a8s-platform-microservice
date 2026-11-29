@@ -2,5 +2,85 @@ server:
   port: 20272
 
 spring:
+  main:
+    allow-circular-references: true
   application:
-    name: notification-main
+    name: notification-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  # Notification Template & Delivery Status Store
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${DB_HOST:100.105.135.56}:${DB_PORT:16851}/db_a8s_notification
+    username: itpusr
+    password: itp@168
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  # Mail Channel Configuration
+  mail:
+    host: ${MAIL_HOST:100.105.135.56}
+    port: 1025 # Mailpit / MailHog local testing
+    username: ""
+    password: ""
+    properties:
+      mail.smtp.auth: false
+      mail.smtp.starttls.enable: false
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+
+  cloud:
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info
+
+# Axon Framework CQRS Command Bus & Event Store
+axon:
+  axonserver:
+    enabled: false
+  serializer:
+    general: jackson
+    events: jackson
+    messages: jackson

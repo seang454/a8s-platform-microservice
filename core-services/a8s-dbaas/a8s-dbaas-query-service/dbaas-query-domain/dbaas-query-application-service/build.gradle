@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':core-services:a8s-dbaas:a8s-dbaas-query-service:dbaas-query-domain:dbaas-query-domain-core')
+    api project(':core-services:a8s-dbaas:a8s-dbaas-api')
+    api project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-domain:dbaas-command-domain-core')
 }

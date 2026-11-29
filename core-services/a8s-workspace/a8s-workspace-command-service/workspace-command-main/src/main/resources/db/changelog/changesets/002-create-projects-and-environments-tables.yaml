@@ -1,0 +1,266 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-create-projects-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: projects
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: workspace_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: name
+                  type: VARCHAR(120)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: architecture_type
+                  type: VARCHAR(50)
+              - column:
+                  name: repo_url
+                  type: VARCHAR(255)
+              - column:
+                  name: repo_full_name
+                  type: VARCHAR(255)
+              - column:
+                  name: repo_provider
+                  type: VARCHAR(50)
+              - column:
+                  name: branch
+                  type: VARCHAR(100)
+              - column:
+                  name: framework
+                  type: VARCHAR(100)
+              - column:
+                  name: app_port
+                  type: INT
+              - column:
+                  name: status
+                  type: VARCHAR(50)
+              - column:
+                  name: deploy_url
+                  type: VARCHAR(255)
+              - column:
+                  name: auto_deploy_enabled
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE
+
+  - changeSet:
+      id: 002-create-environments-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: environments
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: project_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: name
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+
+  - changeSet:
+      id: 002-create-project-microservices-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: project_microservices
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: project_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: name
+                  type: VARCHAR(120)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: repo_url
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: repo_full_name
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: repo_provider
+                  type: VARCHAR(50)
+              - column:
+                  name: branch
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: app_port
+                  type: INT
+              - column:
+                  name: service_type
+                  type: VARCHAR(50)
+              - column:
+                  name: framework
+                  type: VARCHAR(100)
+              - column:
+                  name: expose_public
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+              - column:
+                  name: custom_domain
+                  type: VARCHAR(255)
+              - column:
+                  name: canvas_position_x
+                  type: DOUBLE PRECISION
+              - column:
+                  name: canvas_position_y
+                  type: DOUBLE PRECISION
+              - column:
+                  name: env_json
+                  type: TEXT
+              - column:
+                  name: relationships_json
+                  type: TEXT
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE
+
+  - changeSet:
+      id: 002-create-environment-variables-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: environment_variables
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: environment_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: key_name
+                  type: VARCHAR(120)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: value
+                  type: TEXT
+              - column:
+                  name: is_vault_secret
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+
+  - changeSet:
+      id: 002-create-quota-requests-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: quota_requests
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: workspace_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: requested_cpu
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: requested_memory
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: requested_storage
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: reason
+                  type: VARCHAR(1000)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: status
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: payment_amount
+                  type: DOUBLE PRECISION
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE

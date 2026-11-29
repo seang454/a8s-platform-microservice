@@ -1,0 +1,5 @@
+databaseChangeLog:
+  - include:
+      file: db/changelog/changesets/001-create-database-deployments-table.yaml
+  - include:
+      file: db/changelog/changesets/002-create-database-resources-and-policies-tables.yaml

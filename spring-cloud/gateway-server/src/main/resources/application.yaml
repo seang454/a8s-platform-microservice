@@ -1,5 +1,282 @@
 server:
   port: 9999
+
 spring:
   application:
     name: gateway-server
+
+  config:
+    import: "optional:configserver:"
+
+  # Redis Configuration for Reactive Caching & Rate Limiting
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:100.105.135.56}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:qwer}
+
+  cloud:
+    config:
+      enabled: false
+    gateway:
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOrigins:
+              - "http://localhost:3000"
+              - "http://localhost:3001"
+              - "http://localhost:5173"
+              - "http://127.0.0.1:3000"
+              - "http://127.0.0.1:3001"
+              - "http://127.0.0.1:5173"
+              - "http://localhost:9990"
+              - "http://127.0.0.1:9990"
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - DELETE
+              - PATCH
+              - OPTIONS
+            allowedHeaders: "*"
+            allowCredentials: true
+            maxAge: 3600
+      server:
+        webflux:
+          discovery:
+            locator:
+              # Explicit routing mode: Disables automatic Eureka route publishing.
+              # Only the routes explicitly configured below will be reachable.
+              enabled: false
+              lower-case-service-id: true
+
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 10s
+            pool:
+              type: ELASTIC
+              max-idle-time: 2500ms
+              max-life-time: 10000ms
+
+          routes:
+            # =========================================================================
+            # 1. IAM & IDENTITY SERVICE (Port 9090)
+            # =========================================================================
+            - id: iam-service-route
+              uri: lb://iam-service
+              predicates:
+                - Path=/oauth2/**, /login/**, /.well-known/**, /userinfo, /api/v1/auth/**, /api/v1/users/**, /api/v1/roles/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 20
+                    redis-rate-limiter.burstCapacity: 40
+                    redis-rate-limiter.requestedTokens: 1
+
+            # =========================================================================
+            # 2. BFFs (BACKEND FOR FRONTEND)
+            # =========================================================================
+            - id: front-bff-route
+              uri: lb://front-bff
+              predicates:
+                - Path=/api/v1/front/**, /auth/**
+
+            - id: admin-bff-route
+              uri: lb://admin-bff
+              predicates:
+                - Path=/api/v1/admin/**
+
+            # =========================================================================
+            # 3. CORE CONTROL PLANE SERVICES
+            # =========================================================================
+            # a8s-cluster Agent Outbound WebSocket Tunnel (Port 20260)
+            - id: a8s-cluster-agent-ws-route
+              uri: lb:ws://a8s-cluster
+              predicates:
+                - Path=/api/v1/clusters/agent/ws, /api/v1/agent/connect
+
+            # a8s-cluster (Port 20260)
+            - id: a8s-cluster-route
+              uri: lb://a8s-cluster
+              predicates:
+                - Path=/api/v1/clusters/**, /api/v1/cluster-deployments/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: clusterCircuitBreaker
+                    fallbackUri: forward:/fallback/clusters
+
+            # a8s-workspace - CQRS Command (POST, PUT, DELETE, PATCH -> Port 20261)
+            - id: a8s-workspace-command-route
+              uri: lb://workspace-command
+              predicates:
+                - Path=/api/v1/workspaces/**, /api/v1/projects/**, /api/v1/projects/live/**, /api/v1/projects/monolithic/**
+                - Method=POST,PUT,DELETE,PATCH
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: workspaceCircuitBreaker
+                    fallbackUri: forward:/fallback/workspaces
+
+            # a8s-workspace - Command GET queries (Port 20261)
+            - id: a8s-workspace-command-get-route
+              uri: lb://workspace-command
+              predicates:
+                - Path=/api/v1/workspaces/**, /api/v1/projects/**, /api/v1/projects/live/**, /api/v1/projects/monolithic/**
+                - Method=GET
+
+            # a8s-workspace - CQRS Query (Read Projections -> Port 20262)
+            - id: a8s-workspace-query-route
+              uri: lb://workspace-query
+              predicates:
+                - Path=/api/v1/workspace-summaries/**
+                - Method=GET
+
+            # a8s-dbaas - CQRS Command (POST, PUT, DELETE, PATCH -> Port 20263)
+            - id: a8s-dbaas-command-route
+              uri: lb://dbaas-command
+              predicates:
+                - Path=/api/v1/databases/**, /api/v1/database-deployments/**
+                - Method=POST,PUT,DELETE,PATCH
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: dbaasCircuitBreaker
+                    fallbackUri: forward:/fallback/dbaas
+
+            # a8s-dbaas - Command GET queries (Port 20263)
+            - id: a8s-dbaas-command-get-route
+              uri: lb://dbaas-command
+              predicates:
+                - Path=/api/v1/databases/**
+                - Method=GET
+
+            # a8s-dbaas - CQRS Query (Read Projections -> Port 20264)
+            - id: a8s-dbaas-query-route
+              uri: lb://dbaas-query
+              predicates:
+                - Path=/api/v1/database-summaries/**, /api/v1/database-deployments/**
+                - Method=GET
+
+            # a8s-git-integration-service (Port 20265)
+            - id: a8s-git-route
+              uri: lb://git-integration-service
+              predicates:
+                - Path=/api/v1/git/**, /api/v1/git-integrations/**
+
+            # a8s-orchestrator-service (Port 20266)
+            - id: a8s-orchestrator-route
+              uri: lb://orchestrator-service
+              predicates:
+                - Path=/api/v1/orchestrator/**, /api/v1/pipelines/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: orchestratorCircuitBreaker
+                    fallbackUri: forward:/fallback/pipelines
+
+            # =========================================================================
+            # 4. DEVELOPER TOOLS
+            # =========================================================================
+            # a8s-secret-manager-service (Port 20267)
+            - id: a8s-secret-manager-route
+              uri: lb://secret-manager-service
+              predicates:
+                - Path=/api/v1/secrets/**
+
+            # a8s-dns-ingress-service (Port 20268)
+            - id: a8s-dns-route
+              uri: lb://dns-ingress-service
+              predicates:
+                - Path=/api/v1/dns-records/**, /api/v1/dns/**
+
+            # a8s-terminal-console-service (Port 20269)
+            - id: a8s-terminal-route
+              uri: lb://terminal-console-service
+              predicates:
+                - Path=/api/v1/terminals/**, /api/v1/terminal/**
+
+            # =========================================================================
+            # 5. OPERATIONAL SERVICES
+            # =========================================================================
+            # a8s-billing-service (Port 20270)
+            - id: a8s-billing-route
+              uri: lb://billing-service
+              predicates:
+                - Path=/api/v1/billing-accounts/**, /api/v1/billing/**
+
+            # a8s-audit-service (Port 20271)
+            - id: a8s-audit-route
+              uri: lb://audit-service
+              predicates:
+                - Path=/api/v1/audit-logs/**, /api/v1/audit/**
+
+            # a8s-notification-service (Port 20272)
+            - id: a8s-notification-route
+              uri: lb://notification-service
+              predicates:
+                - Path=/api/v1/notifications/**
+
+            # a8s-backup-service (Port 20273)
+            - id: a8s-backup-route
+              uri: lb://backup-service
+              predicates:
+                - Path=/api/v1/backups/**, /api/backups/**
+
+            # a8s-security-scanner (Port 20274)
+            - id: a8s-security-scanner-route
+              uri: lb://security-scanner
+              predicates:
+                - Path=/api/v1/security-scans/**, /api/v1/image-scanner/**, /api/v1/security/**
+
+            # a8s-monitoring-metrics-service (Port 20275)
+            - id: a8s-monitoring-route
+              uri: lb://monitoring-metrics-service
+              predicates:
+                - Path=/api/v1/alert-rules/**, /api/v1/alerts/**, /api/v1/monitoring/**
+
+            # a8s-ai-copilot-service (Port 20276)
+            - id: a8s-ai-route
+              uri: lb://ai-copilot-service
+              predicates:
+                - Path=/api/v1/ai-conversations/**, /api/v1/ai/**
+
+  # ==============================================================================
+  # OAUTH2 RESOURCE SERVER (JWT Validation at the Edge)
+  # ==============================================================================
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+
+# ==============================================================================
+# EUREKA DISCOVERY CLIENT
+# ==============================================================================
+eureka:
+  instance:
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+
+# ==============================================================================
+# RESILIENCE4J CIRCUIT BREAKER SETTINGS
+# ==============================================================================
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        permitted-number-of-calls-in-half-open-state: 3
+        wait-duration-in-open-state: 10000
+
+# ==============================================================================
+# ACTUATOR MONITORING
+# ==============================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info,gateway,metrics"

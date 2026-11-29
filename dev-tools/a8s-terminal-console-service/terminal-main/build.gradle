@@ -1,12 +1,12 @@
-plugins {
-    id 'java'
-    id 'org.springframework.boot'
-    id 'io.spring.dependency-management'
-}
-
 dependencies {
+    implementation project(':dev-tools:a8s-terminal-console-service:terminal-application')
+    implementation project(':dev-tools:a8s-terminal-console-service:terminal-infrastructure-k8s')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
     implementation project(':common-libraries:a8s-common-core')
+
     implementation 'org.springframework.boot:spring-boot-starter-websocket'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'io.fabric8:kubernetes-client:6.13.4'
     implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
     implementation 'org.springframework.cloud:spring-cloud-starter-config'

@@ -1,5 +1,91 @@
 server:
   port: 9990
+
 spring:
   application:
     name: front-bff
+  config:
+    import: "optional:configserver:"
+  cloud:
+    config:
+      enabled: false
+    gateway:
+      httpclient:
+        connect-timeout: 5000
+        response-timeout: 30s
+        pool:
+          type: ELASTIC
+          max-idle-time: 2500ms
+          max-life-time: 10000ms
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+              lower-case-service-id: true
+
+          httpclient:
+            connect-timeout: 5000
+            response-timeout: 30s
+            pool:
+              type: ELASTIC
+              max-idle-time: 2500ms
+              max-life-time: 10000ms
+
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin Access-Control-Request-Headers
+            - SaveSession
+            - TokenRelay=
+
+          routes:
+            # Route API calls to the Gateway Server with TokenRelay
+            - id: gateway-api-route
+              uri: lb://gateway-server
+              predicates:
+                - Path=/api/v1/**
+              filters:
+                - TokenRelay=
+
+            # Proxy all User Portal Web UI traffic (including Next.js /api/auth) to Next.js (port 3000)
+            - id: user-portal-ui-route
+              uri: ${FRONTEND_UI_URI:http://localhost:3000}
+              predicates:
+                - Path=/**
+              filters:
+                - PreserveHostHeader
+
+  security:
+    oauth2:
+      client:
+        provider:
+          itp-frontbff:
+            issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+            user-info-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}/userinfo
+        registration:
+          itp-frontbff:
+            provider: itp-frontbff
+            client-id: itp-frontbff
+            client-secret: qwerqwer
+            redirect-uri: ${FRONT_BFF_REDIRECT_URI:http://localhost:9990/login/oauth2/code/itp-frontbff}
+            authorization-grant-type:
+              - authorization_code
+            scope:
+              - openid
+              - profile
+              - email
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+
+eureka:
+  instance:
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info"

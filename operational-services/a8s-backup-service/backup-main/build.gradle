@@ -1,14 +1,23 @@
-plugins {
-    id 'java'
-    id 'org.springframework.boot'
-    id 'io.spring.dependency-management'
-}
-
 dependencies {
+    implementation project(':operational-services:a8s-backup-service:backup-api')
+    implementation project(':operational-services:a8s-backup-service:backup-application')
+    implementation project(':operational-services:a8s-backup-service:backup-dataaccess')
+    implementation project(':operational-services:a8s-backup-service:backup-infrastructure-s3')
+    implementation project(':operational-services:a8s-backup-service:backup-infrastructure-cdc')
+    implementation project(':operational-services:a8s-backup-service:backup-message')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
     implementation project(':common-libraries:a8s-common-core')
+    implementation project(':common-libraries:a8s-common-events')
+
     implementation 'io.minio:minio:8.6.0'
-    implementation 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
+    implementation 'io.debezium:debezium-api:2.7.3.Final'
+    implementation 'io.debezium:debezium-embedded:2.7.3.Final'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-liquibase'
+    runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
     implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
     implementation 'org.springframework.cloud:spring-cloud-starter-config'
 }

@@ -1,5 +1,6 @@
 plugins { id 'java-library' }
 dependencies {
+    api 'org.springframework:spring-tx'
     api project(':core-services:a8s-orchestrator-service:orchestrator-domain:orchestrator-domain-core')
     api project(':core-services:a8s-orchestrator-service:orchestrator-api')
 }

@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-audit-service:audit-domain:audit-application-service')
+    api project(':common-libraries:a8s-common-events')
+    api 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
 }

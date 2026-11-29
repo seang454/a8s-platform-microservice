@@ -1,4 +1,4 @@
-package co.istad.dara.ebanking.dto;
+package co.istad.front_bff.dto;
 
 import lombok.Builder;
 

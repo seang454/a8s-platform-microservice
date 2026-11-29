@@ -1,0 +1,5 @@
+dependencies {
+    api project(':operational-services:a8s-notification-service:notification-domain:notification-application-service')
+    api 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
+}

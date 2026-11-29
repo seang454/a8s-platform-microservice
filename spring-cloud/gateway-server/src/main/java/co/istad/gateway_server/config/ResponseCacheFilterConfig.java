@@ -1,4 +1,4 @@
-package co.istad.dara.itp_gateway.config;
+package co.istad.gateway_server.config;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,8 +54,12 @@ public class ResponseCacheFilterConfig implements GlobalFilter, Ordered {
             return chain.filter(exchange);
         }
 
-        // Skip caching for certain paths
-        if (path.contains("/actuator") || path.contains("/fallback")) {
+        // Skip caching for sensitive or infrastructure paths
+        if (path.contains("/actuator") || 
+            path.contains("/fallback") || 
+            path.contains("/oauth2") || 
+            path.contains("/login") || 
+            path.contains("/auth")) {
             return chain.filter(exchange);
         }
 

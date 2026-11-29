@@ -1,5 +1,6 @@
 plugins { id 'java-library' }
 dependencies {
+    api 'org.springframework:spring-tx'
     api project(':core-services:a8s-git-integration-service:git-domain:git-domain-core')
     api project(':common-libraries:a8s-common-core')
 }

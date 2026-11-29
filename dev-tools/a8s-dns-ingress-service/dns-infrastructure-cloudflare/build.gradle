@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':dev-tools:a8s-dns-ingress-service:dns-domain:dns-application-service')
+    api 'org.springframework.boot:spring-boot-starter-webclient'
 }

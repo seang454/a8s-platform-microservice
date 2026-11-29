@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-backup-service:backup-domain:backup-application-service')
+    api 'io.minio:minio:8.6.0'
 }

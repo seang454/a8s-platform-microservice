@@ -3,4 +3,48 @@ server:
 
 spring:
   application:
-    name: monitoring-main
+    name: monitoring-metrics-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  # Metric Snapshot Cache (Redis)
+  data:
+    redis:
+      host: 100.105.135.56
+      port: 6379
+      password: ${REDIS_PASSWORD:qwer}
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+logging:
+  level:
+    root: info
+    co.istad: info

@@ -1,0 +1,9 @@
+# Development profile (active by default)
+# To test with cloudflared on a remote GCP Kubespray cluster, set:
+#   A8S_PUBLIC_BASE_URL=https://<your-tunnel>.trycloudflare.com
+#   A8S_AGENT_WS_URL=wss://<your-tunnel>.trycloudflare.com/api/v1/agent/connect
+a8s:
+  agent:
+    public-base-url: ${A8S_PUBLIC_BASE_URL:https://windsor-possibilities-intensive-explicit.trycloudflare.com}
+    ws-url: ${A8S_AGENT_WS_URL:wss://windsor-possibilities-intensive-explicit.trycloudflare.com/api/v1/agent/connect}
+    image: ${A8S_AGENT_IMAGE:seang454/a8s-agent:1.0.0}

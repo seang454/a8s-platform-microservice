@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-monitoring-metrics-service:monitoring-domain:monitoring-application-service')
+    api 'org.springframework.boot:spring-boot-starter-data-redis'
+    api 'redis.clients:jedis:5.1.3'
 }

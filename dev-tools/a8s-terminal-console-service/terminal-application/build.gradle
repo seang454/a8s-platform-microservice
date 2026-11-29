@@ -1,3 +1,6 @@
 dependencies {
-    // dependencies
+    implementation project(':dev-tools:a8s-terminal-console-service:terminal-domain:terminal-application-service')
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-websocket'
 }

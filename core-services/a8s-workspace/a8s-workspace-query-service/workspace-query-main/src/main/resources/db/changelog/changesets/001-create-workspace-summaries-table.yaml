@@ -1,0 +1,43 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-create-workspace-summaries-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: workspace_summaries
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: name
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: namespace
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: plan_tier
+                  type: VARCHAR(50)
+              - column:
+                  name: subscription_status
+                  type: VARCHAR(50)
+              - column:
+                  name: active_projects_count
+                  type: INT
+                  defaultValueNumeric: 0
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  defaultValueComputed: CURRENT_TIMESTAMP

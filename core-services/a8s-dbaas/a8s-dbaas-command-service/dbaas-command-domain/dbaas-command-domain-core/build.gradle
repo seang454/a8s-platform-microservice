@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':common-libraries:a8s-common-core')
+    api 'org.axonframework:axon-spring-boot-starter:4.13.0'
 }

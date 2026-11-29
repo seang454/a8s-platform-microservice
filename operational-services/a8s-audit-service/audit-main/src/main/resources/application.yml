@@ -3,4 +3,50 @@ server:
 
 spring:
   application:
-    name: audit-main
+    name: audit-service
+  profiles:
+    active: dev
+  threads:
+    virtual:
+      enabled: true
+
+  # High-Volume Append-Only Audit Store (MongoDB)
+  data:
+    mongodb:
+      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:100.105.135.56}:${MONGO_PORT:27017}/a8s_audit_db?authSource=admin
+      auto-index-creation: true
+
+  # Stream Kafka Ingestion for all platform audit events
+  cloud:
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9090
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info

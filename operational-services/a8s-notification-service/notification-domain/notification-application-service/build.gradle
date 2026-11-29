@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-notification-service:notification-domain:notification-domain-core')
+    api project(':operational-services:a8s-notification-service:notification-api')
+    api 'org.springframework:spring-tx'
 }

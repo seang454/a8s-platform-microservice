@@ -1,7 +1,8 @@
-package co.istad.dara.itp_gateway.controller;
+package co.istad.gateway_server.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -11,50 +12,54 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/fallback")
 @RequiredArgsConstructor
+@Slf4j
 public class FallbackController {
 
     private final ReactiveRedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
 
     /**
-     * Fallback for account service - tries to get data from Redis cache
-     * when we down account server as example it will show { "data": "503 Service Unavailable from UNKNOWN" } as catch we configured
+     * Generic Circuit Breaker Fallback handler for all A8S microservices.
+     * If the service is down, it first attempts to read a cached copy from Redis.
+     * If not found, it returns a clean JSON 503 Service Unavailable response.
      */
-    @GetMapping(value = "/pipeline/client/accounts/secured")
-    public Mono<Object> accountServiceFallback(ServerWebExchange exchange) {
-
+    @GetMapping("/**")
+    public Mono<ResponseEntity<Map<String, Object>>> handleFallback(ServerWebExchange exchange) {
         String path = exchange.getRequest().getPath().value();
-        // /fallback/pipeline
+        String originalPath = path.replaceFirst("^/fallback", "");
 
-        String cacheKey = path.replace("/fallback", "");
-        // /pipeline
+        log.warn("Circuit Breaker triggered for route: {}. Checking Redis cache...", originalPath);
 
         return redisTemplate.opsForValue()
-                .get(cacheKey)
+                .get(originalPath)
                 .flatMap(json -> {
                     try {
-                        Object data = objectMapper.readValue(json, Object.class);
-                        return Mono.just(Map.of("cache", data));
+                        Object cachedData = objectMapper.readValue(json, Object.class);
+                        Map<String, Object> body = new HashMap<>();
+                        body.put("source", "redis-cache");
+                        body.put("data", cachedData);
+                        log.info("Serving fallback response from Redis cache for: {}", originalPath);
+                        return Mono.just(ResponseEntity.ok(body));
                     } catch (Exception ex) {
-                        return Mono.just(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                                .body(Map.of("error", "Invalid JSON data in cache from gateway server")));
+                        return Mono.empty();
                     }
                 })
-                .switchIfEmpty(Mono.just(
-                        ResponseEntity.status(HttpStatus.NOT_FOUND)
-                                .body(Map.of("error", "Cache not found"))
-                ));
+                .switchIfEmpty(Mono.fromCallable(() -> {
+                    log.error("No cache found for {}. Returning 503 Service Unavailable.", originalPath);
+                    Map<String, Object> errorBody = new HashMap<>();
+                    errorBody.put("timestamp", Instant.now().toString());
+                    errorBody.put("status", HttpStatus.SERVICE_UNAVAILABLE.value());
+                    errorBody.put("error", "Service Unavailable");
+                    errorBody.put("message", "The target A8S microservice is temporarily unavailable. Circuit breaker activated.");
+                    errorBody.put("path", originalPath);
+                    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(errorBody);
+                }));
     }
-    // ✅ Reactive Mono return type:
-//    @GetMapping("/pipeline/client/accounts/secured")
-//    public Mono<Map<String, Object>> getSecuredData() {
-//        return Mono.just(Map.of("message", "Please contact developer"));
-//    }
 }
-
-

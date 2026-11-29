@@ -1,3 +1,28 @@
 dependencies {
-    // dependencies
+    // Internal Hexagonal Submodules & Shared Libraries
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-api')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-query-service:dbaas-query-application')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-query-service:dbaas-query-dataaccess')
+    implementation project(':common-libraries:a8s-common-axon')
+    implementation project(':common-libraries:a8s-common-security')
+    implementation project(':common-libraries:a8s-common-core')
+    implementation project(':common-libraries:a8s-common-events')
+    implementation project(':core-services:a8s-dbaas:a8s-dbaas-command-service:dbaas-command-domain:dbaas-command-domain-core')
+
+    // Axon Framework & Kafka Consumer for Projections
+    implementation 'org.axonframework:axon-spring-boot-starter:4.13.0'
+    implementation 'org.axonframework.extensions.kafka:axon-kafka-spring-boot-starter:4.12.0'
+
+    // Non-Reactive Web & JPA Database
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // Liquibase & JDBC for schema migration at boot
+    implementation 'org.springframework.boot:spring-boot-starter-liquibase'
+
+    // Spring Cloud Edge & Foundation
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.cloud:spring-cloud-starter-netflix-eureka-client'
+    implementation 'org.springframework.cloud:spring-cloud-starter-config'
 }

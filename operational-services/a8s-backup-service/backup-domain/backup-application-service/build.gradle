@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-backup-service:backup-domain:backup-domain-core')
+    api project(':operational-services:a8s-backup-service:backup-api')
+    api 'org.springframework:spring-tx'
 }

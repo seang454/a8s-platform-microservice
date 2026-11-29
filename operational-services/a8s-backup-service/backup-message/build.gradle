@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-backup-service:backup-domain:backup-application-service')
+    api project(':common-libraries:a8s-common-events')
+    implementation 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
 }

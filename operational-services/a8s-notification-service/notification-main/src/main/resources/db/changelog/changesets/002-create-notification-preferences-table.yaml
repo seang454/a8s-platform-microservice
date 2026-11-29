@@ -1,0 +1,36 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-create-notification-preferences-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: notification_preferences
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+                    unique: true
+              - column:
+                  name: build_failures
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+              - column:
+                  name: rollout_ready
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+              - column:
+                  name: vulnerability_findings
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+              - column:
+                  name: weekly_digest
+                  type: BOOLEAN
+                  defaultValueBoolean: true

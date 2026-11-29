@@ -1,5 +1,74 @@
 server:
   port: 9991
+
 spring:
   application:
     name: admin-bff
+  config:
+    import: "optional:configserver:"
+  cloud:
+    config:
+      enabled: false
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+              lower-case-service-id: true
+
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin Access-Control-Request-Headers
+            - SaveSession
+            - TokenRelay=
+
+          routes:
+            # Route Admin API calls from React/Next.js dashboard to the Gateway Server with TokenRelay
+            - id: admin-gateway-api-route
+              uri: lb://gateway-server
+              predicates:
+                - Path=/api/v1/**
+              filters:
+                - TokenRelay=
+
+            # Proxy all Admin Dashboard Web UI traffic to Next.js (port 3001)
+            - id: admin-dashboard-ui-route
+              uri: ${ADMIN_UI_URI:http://localhost:3001}
+              predicates:
+                - Path=/**
+
+  security:
+    oauth2:
+      client:
+        provider:
+          itp-adminbff:
+            issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+            user-info-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}/userinfo
+        registration:
+          itp-adminbff:
+            provider: itp-adminbff
+            client-id: itp-adminbff
+            client-secret: qwerqwer
+            redirect-uri: ${ADMIN_BFF_REDIRECT_URI:http://localhost:9991/login/oauth2/code/itp-adminbff}
+            authorization-grant-type:
+              - authorization_code
+            scope:
+              - openid
+              - profile
+              - email
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+
+eureka:
+  instance:
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info"

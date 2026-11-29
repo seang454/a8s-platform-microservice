@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':common-libraries:a8s-common-core')
+    api 'org.springframework.boot:spring-boot-starter-validation'
 }

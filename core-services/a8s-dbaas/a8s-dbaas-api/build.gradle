@@ -1,8 +1,4 @@
-plugins {
-    id 'java-library'
-}
-
 dependencies {
     api project(':common-libraries:a8s-common-core')
-    api project(':common-libraries:a8s-common-events')
+    api 'org.springframework.boot:spring-boot-starter-validation'
 }

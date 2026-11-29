@@ -1,3 +1,5 @@
 dependencies {
-    // dependencies
+    api project(':dev-tools:a8s-dns-ingress-service:dns-domain:dns-domain-core')
+    api project(':dev-tools:a8s-dns-ingress-service:dns-api')
+    api 'org.springframework:spring-tx'
 }

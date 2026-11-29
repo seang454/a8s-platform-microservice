@@ -1,3 +1,4 @@
 dependencies {
-    // dependencies
+    api project(':operational-services:a8s-security-scanner:security-domain:security-application-service')
+    api 'org.springframework.boot:spring-boot-starter-data-mongodb'
 }
