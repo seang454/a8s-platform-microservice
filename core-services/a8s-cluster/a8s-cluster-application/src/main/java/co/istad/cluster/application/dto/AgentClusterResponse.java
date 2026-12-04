@@ -10,6 +10,7 @@ public record AgentClusterResponse(
         String status,
         String environment,
         String defaultIngressDomain,
+        String storageProvider,
         String connectionMode,
         String agentToken,
         String installCommand,

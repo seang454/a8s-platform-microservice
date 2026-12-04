@@ -1,25 +1,54 @@
 package co.istad.cluster.infrastructure.helm.adapter;
 
+import co.istad.cluster.service.port.output.AgentProxyPort;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
+import co.istad.cluster.domain.enums.StorageProvider;
 import co.istad.cluster.infrastructure.helm.config.PlatformTelemetryProperties;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport.ComponentInspectionResult;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport.ComponentState;
 import co.istad.cluster.service.dto.ClusterPreflightReport;
+import co.istad.cluster.service.dto.LonghornPortForwardInfo;
 import co.istad.cluster.service.port.output.ClusterBootstrapPort;
 import io.fabric8.kubernetes.api.model.*;
 import io.fabric8.kubernetes.api.model.apps.DaemonSet;
 import io.fabric8.kubernetes.api.model.apps.DaemonSetBuilder;
+import io.fabric8.kubernetes.api.model.apps.Deployment;
+import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
+import io.fabric8.kubernetes.api.model.apps.StatefulSet;
+import io.fabric8.kubernetes.api.model.apps.StatefulSetBuilder;
+import io.fabric8.kubernetes.api.model.admissionregistration.v1.*;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressClass;
+import io.fabric8.kubernetes.api.model.networking.v1.IngressClassBuilder;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRole;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBuilder;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBinding;
+import io.fabric8.kubernetes.api.model.rbac.ClusterRoleBindingBuilder;
+import io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinition;
+import io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinitionBuilder;
 import io.fabric8.kubernetes.api.model.storage.StorageClass;
 import io.fabric8.kubernetes.api.model.storage.StorageClassBuilder;
 import io.fabric8.kubernetes.client.Config;
+import io.fabric8.kubernetes.client.ConfigBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
+import io.fabric8.kubernetes.client.LocalPortForward;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import com.sun.net.httpserver.HttpServer;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
 
 @Component
 @RequiredArgsConstructor
@@ -30,6 +59,9 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     private static final long REQUIRED_MEM_MIB = 4096;
 
     private final PlatformTelemetryProperties telemetryProperties;
+    private final AgentProxyPort agentProxyPort;
+    private final Map<UUID, AutoCloseable> activeLonghornHandles = new ConcurrentHashMap<>();
+    private final Map<UUID, LonghornPortForwardInfo> activeLonghornInfos = new ConcurrentHashMap<>();
 
     @Override
     public ClusterPreflightReport runPreflightSizing(ClusterAggregate cluster) {
@@ -115,11 +147,12 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             // 3. Cert-Manager check
             inspectCertManager(client, results);
 
-            // 4. Database Operators (CNPG, Mongo, Redis, PXC)
-            inspectOperator(client, "PostgresOperator", "clusters.postgresql.cnpg.io", "postgresql.cnpg.io/v1", results);
-            inspectOperator(client, "MongoOperator", "perconaservermongodbs.psmdb.percona.com", "psmdb.percona.com/v1-15-0", results);
-            inspectOperator(client, "RedisOperator", "redises.redis.opstreelabs.in", "redis.redis.opstreelabs.in/v1beta2", results);
-            inspectOperator(client, "MySQLOperator", "perconaxtradbclusters.pxc.percona.com", "pxc.percona.com/v1", results);
+            // 4. Database Operators (CNPG, Mongo, Redis, PXC, K8ssandra)
+            inspectOperator(client, "PostgresOperator", "clusters.postgresql.cnpg.io", "cnpg-system", "cnpg-controller-manager", "postgresql.cnpg.io/v1", results);
+            inspectOperator(client, "MongoOperator", "perconaservermongodbs.psmdb.percona.com", "databases", "percona-server-mongodb-operator", "psmdb.percona.com/v1", results);
+            inspectOperator(client, "RedisOperator", "redises.redis.redis.opstreelabs.in", "databases", "redis-operator", "redis.redis.opstreelabs.in/v1beta2", results);
+            inspectOperator(client, "MySQLOperator", "perconaxtradbclusters.pxc.percona.com", "databases", "percona-xtradb-cluster-operator", "pxc.percona.com/v1", results);
+            inspectOperator(client, "CassandraOperator", "k8ssandraclusters.k8ssandra.io", "databases", "k8ssandra-operator", "k8ssandra.io/v1alpha1", results);
 
             boolean hasConflict = results.stream().anyMatch(r -> r.state() == ComponentState.CONFLICT);
             boolean canProceed = !hasConflict;
@@ -144,12 +177,16 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             ensureNamespace(client, "databases");
             ensureNamespace(client, "cnpg-system");
             ensureNamespace(client, "a8s-system");
+            ensureNamespace(client, "monitoring");
 
-            // Step 3 (cont): Inject Dynamic Cluster Identity & Telemetry Credentials
+            // Step 3a: Provision Storage based on user selection
+            provisionStorage(client, cluster);
+
+            // Step 3b (cont): Inject Dynamic Cluster Identity & Telemetry Credentials
             injectClusterIdentity(client, cluster);
 
             // Steps 4 & 5: Ensure Missing Prerequisites & Database Operators
-            deployMissingComponents(client, report);
+            deployMissingComponents(client, report, cluster);
 
             // Step 6: Deploy Edge Observability Agents (Alloy & Thanos Sidecar configs)
             deployTelemetryShippers(client, cluster);
@@ -164,14 +201,63 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
 
     @Override
     public void teardownBootstrappedResources(ClusterAggregate cluster) {
-        log.info("Tearing down bootstrapped resources on cluster '{}' via kubeconfig", cluster.getName());
+        log.info("Tearing down all bootstrapped platform resources on cluster '{}'", cluster.getName());
+        stopLonghornPortForward(cluster.getId());
         try (KubernetesClient client = getClient(cluster)) {
-            for (String ns : List.of("databases", "cnpg-system", "a8s-system")) {
-                if (client.namespaces().withName(ns).get() != null) {
-                    client.namespaces().withName(ns).delete();
-                    log.info("Deleted namespace '{}' on cluster '{}'", ns, cluster.getName());
-                }
+            // 1. Delete workload & operator namespaces first
+            for (String ns : List.of("databases", "cnpg-system", "monitoring", "cert-manager")) {
+                try {
+                    if (client.namespaces().withName(ns).get() != null) {
+                        client.namespaces().withName(ns).delete();
+                        log.info("Deleted namespace '{}' on cluster '{}'", ns, cluster.getName());
+                    }
+                } catch (Exception ignored) {}
             }
+
+            // 2. Tear down storage provider resources (Longhorn or Local Path Storage)
+            teardownStorage(client, cluster);
+
+            // 3. Delete Cluster-scoped IngressClass
+            try { client.network().v1().ingressClasses().withName("traefik").delete(); } catch (Exception ignored) {}
+
+            // 3. Delete operator & monitoring ClusterRoleBindings (keep agent RBAC until the end!)
+            for (String crb : List.of("traefik-ingress-controller", "cnpg-manager", "percona-server-mongodb-operator",
+                    "percona-xtradb-cluster-operator", "redis-operator", "k8ssandra-operator", "cass-operator",
+                    "cert-manager", "kube-state-metrics", "a8s-prometheus")) {
+                try { client.rbac().clusterRoleBindings().withName(crb).delete(); } catch (Exception ex) { log.debug("Skip delete CRB '{}': {}", crb, ex.getMessage()); }
+            }
+
+            // 4. Delete operator & monitoring ClusterRoles
+            for (String cr : List.of("traefik-ingress-controller", "cnpg-manager", "percona-server-mongodb-operator",
+                    "percona-xtradb-cluster-operator", "redis-operator", "k8ssandra-operator", "cass-operator",
+                    "cert-manager", "kube-state-metrics", "a8s-prometheus")) {
+                try { client.rbac().clusterRoles().withName(cr).delete(); } catch (Exception ex) { log.debug("Skip delete CR '{}': {}", cr, ex.getMessage()); }
+            }
+
+            // 5. Delete CNPG WebhookConfigurations
+            try { client.admissionRegistration().v1().mutatingWebhookConfigurations().withName("cnpg-mutating-webhook-configuration").delete(); } catch (Exception ignored) {}
+            try { client.admissionRegistration().v1().validatingWebhookConfigurations().withName("cnpg-validating-webhook-configuration").delete(); } catch (Exception ignored) {}
+
+            // 6. Note: CustomResourceDefinitions (CRDs) are retained cluster-wide across teardowns
+            // to avoid kube-apiserver discovery cache invalidation thrashes and prevent data loss.
+
+            // 7. Delete a8s-system namespace BEFORE revoking agent RBAC so the agent retains permission to delete its own namespace
+            try {
+                if (client.namespaces().withName("a8s-system").get() != null) {
+                    client.namespaces().withName("a8s-system").delete();
+                    log.info("Deleted namespace 'a8s-system' on cluster '{}'", cluster.getName());
+                }
+            } catch (Exception ex) {
+                log.warn("Failed deleting namespace 'a8s-system' on cluster '{}': {}", cluster.getName(), ex.getMessage());
+            }
+
+            // 8. Finally revoke agent RBAC (after a8s-system deletion is issued)
+            for (String crb : List.of("a8s-agent-rolebinding", "a8s-agent-cluster-admin")) {
+                try { client.rbac().clusterRoleBindings().withName(crb).delete(); } catch (Exception ignored) {}
+            }
+            try { client.rbac().clusterRoles().withName("a8s-agent-role").delete(); } catch (Exception ignored) {}
+
+            log.info("Complete teardown of cluster '{}' finished successfully.", cluster.getName());
         } catch (Exception ex) {
             log.warn("Failed to tear down resources on cluster '{}': {}", cluster.getName(), ex.getMessage());
         }
@@ -228,22 +314,930 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     /**
      * Deploys missing operators and prerequisites safely based on the inspection report.
      */
-    private void deployMissingComponents(KubernetesClient client, ClusterCompatibilityReport report) {
-        if (report == null || report.components() == null) return;
-
-        for (ComponentInspectionResult component : report.components()) {
-            if (component.state() == ComponentState.MISSING) {
-                log.info("Provisioning missing component '{}' into cluster...", component.componentName());
-                switch (component.componentName()) {
-                    case "StorageClass" -> ensureFallbackStorageClass(client);
-                    case "CertManager" -> log.info("Cert-Manager not present; webhook certificate issuance will use internal CA.");
-                    case "PostgresOperator" -> log.info("Registered CloudNativePG operator target in 'cnpg-system'.");
-                    case "MongoOperator" -> log.info("Registered Percona PSMDB operator target in 'databases'.");
-                    case "RedisOperator" -> log.info("Registered Redis operator target in 'databases'.");
-                    case "MySQLOperator" -> log.info("Registered Percona PXC operator target in 'databases'.");
-                    default -> log.info("Handled component: {}", component.componentName());
+    private void deployMissingComponents(KubernetesClient client, ClusterCompatibilityReport report, ClusterAggregate cluster) {
+        if (report != null && report.components() != null) {
+            for (ComponentInspectionResult component : report.components()) {
+                if (component.state() == ComponentState.MISSING) {
+                    log.info("Provisioning missing component '{}' into cluster...", component.componentName());
+                    switch (component.componentName()) {
+                        case "StorageClass" -> {
+                            // Storage is handled by provisionStorage() — skip here
+                            log.info("StorageClass provisioning handled by provisionStorage(), skipping in component loop.");
+                        }
+                        case "IngressController" -> ensureTraefikIngressController(client);
+                        case "CertManager" -> ensureCertManager(client);
+                        case "PostgresOperator" -> deployCloudNativePG(client);
+                        case "RedisOperator" -> deployRedisOperator(client);
+                        case "MongoOperator" -> deployMongoPsmdbOperator(client);
+                        case "MySQLOperator" -> deployMysqlPxcOperator(client);
+                        case "CassandraOperator" -> deployK8ssandraOperator(client);
+                        default -> log.info("Handled component: {}", component.componentName());
+                    }
                 }
             }
+        }
+
+        // Failsafe: Unconditionally ensure database operators and ingress controller exist if their deployments are not yet running
+        ensureOperatorDeploymentsIfMissing(client);
+    }
+
+    private void ensureAllDatabaseCrds(KubernetesClient client) {
+        log.info("Pre-registering all database CRDs before launching operator pods...");
+        // 1. PostgreSQL (CloudNativePG)
+        ensureCrd(client, "clusters.postgresql.cnpg.io", "postgresql.cnpg.io", "Cluster", "clusters", "cluster", "v1");
+        ensureCrd(client, "backups.postgresql.cnpg.io", "postgresql.cnpg.io", "Backup", "backups", "backup", "v1");
+        ensureCrd(client, "poolers.postgresql.cnpg.io", "postgresql.cnpg.io", "Pooler", "poolers", "pooler", "v1");
+        ensureCrd(client, "scheduledbackups.postgresql.cnpg.io", "postgresql.cnpg.io", "ScheduledBackup", "scheduledbackups", "scheduledbackup", "v1");
+
+        // 2. Redis Operator
+        ensureCrd(client, "redises.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "Redis", "redises", "redis", "v1beta2");
+        ensureCrd(client, "redisclusters.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisCluster", "redisclusters", "rediscluster", "v1beta2");
+        ensureCrd(client, "redisreplications.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisReplication", "redisreplications", "redisreplication", "v1beta2");
+        ensureCrd(client, "redissentinels.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisSentinel", "redissentinels", "redissentinel", "v1beta2");
+
+        // 3. Percona Server MongoDB
+        ensureCrd(client, "perconaservermongodbs.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDB", "perconaservermongodbs", "perconaservermongodb", "v1", "v1-15-0");
+        ensureCrd(client, "perconaservermongodbbackups.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDBBackup", "perconaservermongodbbackups", "perconaservermongodbbackup", "v1", "v1-15-0");
+        ensureCrd(client, "perconaservermongodbrestores.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDBRestore", "perconaservermongodbrestores", "perconaservermongodbrestore", "v1", "v1-15-0");
+        ensureCrd(client, "perconaservermongodbclustersyncs.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDBClusterSync", "perconaservermongodbclustersyncs", "perconaservermongodbclustersync", "v1", "v1-15-0");
+
+        // 4. Percona XtraDB Cluster (MySQL)
+        ensureCrd(client, "perconaxtradbclusters.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBCluster", "perconaxtradbclusters", "perconaxtradbcluster", "v1", "v1-14-0");
+        ensureCrd(client, "perconaxtradbclusterbackups.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBClusterBackup", "perconaxtradbclusterbackups", "perconaxtradbclusterbackup", "v1", "v1-14-0");
+        ensureCrd(client, "perconaxtradbclusterrestores.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBClusterRestore", "perconaxtradbclusterrestores", "perconaxtradbclusterrestore", "v1", "v1-14-0");
+
+        // 5. K8ssandra & cass-operator
+        ensureCrd(client, "k8ssandraclusters.k8ssandra.io", "k8ssandra.io", "K8ssandraCluster", "k8ssandraclusters", "k8ssandracluster", "v1alpha1");
+        ensureCrd(client, "clientconfigs.config.k8ssandra.io", "config.k8ssandra.io", "ClientConfig", "clientconfigs", "clientconfig", "v1beta1");
+        ensureCrd(client, "replicatedsecrets.replication.k8ssandra.io", "replication.k8ssandra.io", "ReplicatedSecret", "replicatedsecrets", "replicatedsecret", "v1alpha1");
+        ensureCrd(client, "cassandradatacenters.cassandra.datastax.com", "cassandra.datastax.com", "CassandraDatacenter", "cassandradatacenters", "cassandradatacenter", "v1beta1");
+        ensureCrd(client, "cassandrabackups.medusa.k8ssandra.io", "medusa.k8ssandra.io", "CassandraBackup", "cassandrabackups", "cassandrabackup", "v1alpha1");
+        ensureCrd(client, "cassandrarestores.medusa.k8ssandra.io", "medusa.k8ssandra.io", "CassandraRestore", "cassandrarestores", "cassandrarestore", "v1alpha1");
+        ensureCrd(client, "medusabackups.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaBackup", "medusabackups", "medusabackup", "v1alpha1");
+        ensureCrd(client, "medusabackupjobs.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaBackupJob", "medusabackupjobs", "medusabackupjob", "v1alpha1");
+        ensureCrd(client, "medusabackupschedules.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaBackupSchedule", "medusabackupschedules", "medusabackupschedule", "v1alpha1");
+        ensureCrd(client, "medusaconfigurations.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaConfiguration", "medusaconfigurations", "medusaconfiguration", "v1alpha1");
+        ensureCrd(client, "medusarestores.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaRestore", "medusarestores", "medusarestore", "v1alpha1");
+        ensureCrd(client, "medusarestorejobs.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaRestoreJob", "medusarestorejobs", "medusarestorejob", "v1alpha1");
+        ensureCrd(client, "medusatasks.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaTask", "medusatasks", "medusatask", "v1alpha1");
+        ensureCrd(client, "reapers.reaper.k8ssandra.io", "reaper.k8ssandra.io", "Reaper", "reapers", "reaper", "v1alpha1");
+        ensureCrd(client, "stargates.stargate.k8ssandra.io", "stargate.k8ssandra.io", "Stargate", "stargates", "stargate", "v1alpha1");
+        ensureCrd(client, "cassandratasks.control.k8ssandra.io", "control.k8ssandra.io", "CassandraTask", "cassandratasks", "cassandratask", "v1alpha1");
+
+        log.info("All database CRDs registered. Allowing kube-apiserver discovery aggregator to synchronize...");
+        try {
+            Thread.sleep(5000);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void ensureOperatorDeploymentsIfMissing(KubernetesClient client) {
+        // 0. Register all database CRDs first before starting operator pods to avoid startup race conditions
+        ensureAllDatabaseCrds(client);
+
+        try {
+            ensureTraefikIngressController(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy Traefik Ingress: {}", ex.getMessage());
+        }
+
+        try {
+            deployCloudNativePG(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy PostgresOperator: {}", ex.getMessage());
+        }
+
+        try {
+            deployRedisOperator(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy RedisOperator: {}", ex.getMessage());
+        }
+
+        try {
+            deployMongoPsmdbOperator(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy MongoOperator: {}", ex.getMessage());
+        }
+
+        try {
+            deployMysqlPxcOperator(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy MySQLOperator: {}", ex.getMessage());
+        }
+
+        try {
+            ensureCertManager(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy CertManager: {}", ex.getMessage());
+        }
+
+        try {
+            deployK8ssandraOperator(client);
+        } catch (Exception ex) {
+            log.warn("Check/deploy CassandraOperator: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys Traefik Ingress Controller into a8s-system with hostPort binding.
+     */
+    private void ensureTraefikIngressController(KubernetesClient client) {
+        log.info("Provisioning Traefik Ingress Controller into 'a8s-system'...");
+        try {
+            // 1. IngressClass
+            IngressClass ingressClass = new IngressClassBuilder()
+                    .withNewMetadata()
+                    .withName("traefik")
+                    .addToAnnotations("ingressclass.kubernetes.io/is-default-class", "true")
+                    .endMetadata()
+                    .withNewSpec()
+                    .withController("traefik.io/ingress-controller")
+                    .endSpec()
+                    .build();
+            client.network().v1().ingressClasses().resource(ingressClass).serverSideApply();
+
+            // 2. ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata()
+                    .withName("traefik-ingress-controller")
+                    .withNamespace("a8s-system")
+                    .endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("a8s-system").resource(sa).serverSideApply();
+
+            // 3. ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata()
+                    .withName("traefik-ingress-controller")
+                    .endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("", "extensions", "networking.k8s.io", "traefik.io", "traefik.containo.us")
+                    .addToResources("services", "endpoints", "secrets", "ingresses", "ingressclasses", "ingressroutes", "middlewares", "tlsoptions", "traefikservices")
+                    .addToVerbs("get", "list", "watch")
+                    .endRule()
+                    .addNewRule()
+                    .addToApiGroups("", "networking.k8s.io")
+                    .addToResources("services/status", "ingresses/status")
+                    .addToVerbs("update", "patch")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // 4. ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata()
+                    .withName("traefik-ingress-controller")
+                    .endMetadata()
+                    .withNewRoleRef()
+                    .withApiGroup("rbac.authorization.k8s.io")
+                    .withKind("ClusterRole")
+                    .withName("traefik-ingress-controller")
+                    .endRoleRef()
+                    .addNewSubject()
+                    .withKind("ServiceAccount")
+                    .withName("traefik-ingress-controller")
+                    .withNamespace("a8s-system")
+                    .endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // 5. Deployment with hostPort for 80 and 443
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "traefik-ingress", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment traefikDep = new DeploymentBuilder()
+                    .withNewMetadata()
+                    .withName("traefik-ingress")
+                    .withNamespace("a8s-system")
+                    .withLabels(labels)
+                    .endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("traefik-ingress-controller")
+                    .addNewContainer()
+                    .withName("traefik")
+                    .withImage("traefik:v3.1.0")
+                    .withArgs(
+                            "--entrypoints.web.address=:80",
+                            "--entrypoints.websecure.address=:443",
+                            "--providers.kubernetesingress=true",
+                            "--providers.kubernetesingress.ingressclass=traefik",
+                            "--accesslog=true"
+                    )
+                    .addNewPort().withName("web").withContainerPort(80).withHostPort(80).endPort()
+                    .addNewPort().withName("websecure").withContainerPort(443).withHostPort(443).endPort()
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("a8s-system").resource(traefikDep).serverSideApply();
+
+            log.info("Successfully provisioned Traefik Ingress Controller into 'a8s-system'");
+        } catch (Exception ex) {
+            log.warn("Failed provisioning Traefik Ingress Controller: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys CloudNativePG operator (CRDs, RBAC, Deployment) into cnpg-system.
+     */
+    private void deployCloudNativePG(KubernetesClient client) {
+        log.info("Deploying CloudNativePG (PostgresOperator) into 'cnpg-system'...");
+        try {
+            ensureNamespace(client, "cnpg-system");
+
+            // 1. ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-manager")
+                    .withNamespace("cnpg-system")
+                    .endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("cnpg-system").resource(sa).serverSideApply();
+
+            // 2. ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-manager")
+                    .endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("", "apps", "batch", "coordination.k8s.io", "policy", "rbac.authorization.k8s.io", "postgresql.cnpg.io", "monitoring.coreos.com", "admissionregistration.k8s.io", "apiextensions.k8s.io")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // 3. ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-manager")
+                    .endMetadata()
+                    .withNewRoleRef()
+                    .withApiGroup("rbac.authorization.k8s.io")
+                    .withKind("ClusterRole")
+                    .withName("cnpg-manager")
+                    .endRoleRef()
+                    .addNewSubject()
+                    .withKind("ServiceAccount")
+                    .withName("cnpg-manager")
+                    .withNamespace("cnpg-system")
+                    .endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // 4. CloudNativePG CRD: clusters.postgresql.cnpg.io
+            ensureCloudNativePgCrd(client);
+
+            // 5. cnpg-controller-manager-config ConfigMap (REQUIRED at startup — operator reads this on init)
+            ConfigMap cfgMap = new ConfigMapBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-controller-manager-config")
+                    .withNamespace("cnpg-system")
+                    .endMetadata()
+                    .build();
+            client.configMaps().inNamespace("cnpg-system").resource(cfgMap).serverSideApply();
+
+            // 6. Webhook Service (cnpg-webhook-service) — required for CNPG's internal PKI/TLS setup
+            Service webhookSvc = new ServiceBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-webhook-service")
+                    .withNamespace("cnpg-system")
+                    .endMetadata()
+                    .withNewSpec()
+                    .addNewPort()
+                    .withName("webhook")
+                    .withPort(443)
+                    .withTargetPort(new IntOrString(9443))
+                    .endPort()
+                    .withSelector(Map.of("app.kubernetes.io/name", "cloudnative-pg"))
+                    .endSpec()
+                    .build();
+            client.services().inNamespace("cnpg-system").resource(webhookSvc).serverSideApply();
+
+            // 8. MutatingWebhookConfiguration — empty placeholder; CNPG's PKI manager injects the CA bundle
+            MutatingWebhookConfiguration mwc = new MutatingWebhookConfigurationBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-mutating-webhook-configuration")
+                    .endMetadata()
+                    .build();
+            client.admissionRegistration().v1().mutatingWebhookConfigurations().resource(mwc).serverSideApply();
+
+            // 9. ValidatingWebhookConfiguration — empty placeholder; CNPG's PKI manager injects the CA bundle
+            ValidatingWebhookConfiguration vwc = new ValidatingWebhookConfigurationBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-validating-webhook-configuration")
+                    .endMetadata()
+                    .build();
+            client.admissionRegistration().v1().validatingWebhookConfigurations().resource(vwc).serverSideApply();
+
+            // 10. Deployment — mounts cnpg-webhook-cert Secret at the path CNPG's PKI expects:
+            //     /run/secrets/cnpg.io/webhook  (default webhookCertDir when flag is empty)
+            //     CNPG writes certs there, kubelet syncs the Secret volume, then CNPG runs stably.
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "cloudnative-pg", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata()
+                    .withName("cnpg-controller-manager")
+                    .withNamespace("cnpg-system")
+                    .withLabels(labels)
+                    .endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("cnpg-manager")
+                    .addNewContainer()
+                    .withName("manager")
+                    .withImage("ghcr.io/cloudnative-pg/cloudnative-pg:1.22.1")
+                    .withCommand("/manager")
+                    .withArgs("controller", "--leader-elect=false",
+                            "--config-map-name=cnpg-controller-manager-config",
+                            "--webhook-port=9443")
+                    .addNewPort().withName("metrics").withContainerPort(8080).endPort()
+                    .addNewPort().withName("webhook").withContainerPort(9443).endPort()
+                    .addNewEnv().withName("OPERATOR_NAME").withValue("cnpg-controller-manager").endEnv()
+                    .addNewEnv().withName("OPERATOR_IMAGE_NAME").withValue("ghcr.io/cloudnative-pg/cloudnative-pg:1.22.1").endEnv()
+                    .addNewEnv()
+                    .withName("OPERATOR_NAMESPACE")
+                    .withNewValueFrom().withNewFieldRef().withFieldPath("metadata.namespace").endFieldRef().endValueFrom()
+                    .endEnv()
+                    .addNewEnv()
+                    .withName("POD_NAME")
+                    .withNewValueFrom().withNewFieldRef().withFieldPath("metadata.name").endFieldRef().endValueFrom()
+                    .endEnv()
+                    .addNewVolumeMount()
+                    .withName("webhook-cert")
+                    .withMountPath("/run/secrets/cnpg.io/webhook")
+                    .withReadOnly(true)
+                    .endVolumeMount()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .addNewVolume()
+                    .withName("webhook-cert")
+                    .withNewSecret()
+                    .withSecretName("cnpg-webhook-cert")
+                    .withOptional(true)
+                    .endSecret()
+                    .endVolume()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("cnpg-system").resource(dep).serverSideApply();
+
+            log.info("Successfully deployed CloudNativePG operator into 'cnpg-system'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying CloudNativePG: {}", ex.getMessage());
+        }
+    }
+
+    private void ensureCloudNativePgCrd(KubernetesClient client) {
+        ensureCrd(client, "clusters.postgresql.cnpg.io", "postgresql.cnpg.io", "Cluster", "clusters", "cluster", "v1");
+        ensureCrd(client, "backups.postgresql.cnpg.io", "postgresql.cnpg.io", "Backup", "backups", "backup", "v1");
+        ensureCrd(client, "poolers.postgresql.cnpg.io", "postgresql.cnpg.io", "Pooler", "poolers", "pooler", "v1");
+        ensureCrd(client, "scheduledbackups.postgresql.cnpg.io", "postgresql.cnpg.io", "ScheduledBackup", "scheduledbackups", "scheduledbackup", "v1");
+    }
+
+    private void ensureCrd(KubernetesClient client, String crdName, String group, String kind, String plural, String singular, String... versions) {
+        try {
+            var existing = client.apiextensions().v1().customResourceDefinitions().withName(crdName).get();
+            if (existing != null) {
+                // If the CRD is currently terminating from a prior delete, wait for it to fully delete
+                if (existing.getMetadata() != null && existing.getMetadata().getDeletionTimestamp() != null) {
+                    for (int i = 0; i < 30; i++) {
+                        if (client.apiextensions().v1().customResourceDefinitions().withName(crdName).get() == null) {
+                            break;
+                        }
+                        try { Thread.sleep(300); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    }
+                } else if (existing.getStatus() != null && existing.getStatus().getConditions() != null) {
+                    boolean established = existing.getStatus().getConditions().stream()
+                            .anyMatch(cond -> "Established".equalsIgnoreCase(cond.getType()) && "True".equalsIgnoreCase(cond.getStatus()));
+                    if (established) {
+                        return;
+                    }
+                }
+            }
+            var specBuilder = new io.fabric8.kubernetes.api.model.apiextensions.v1.CustomResourceDefinitionSpecBuilder()
+                    .withGroup(group)
+                    .withNewNames()
+                    .withKind(kind)
+                    .withPlural(plural)
+                    .withSingular(singular)
+                    .endNames()
+                    .withScope("Namespaced");
+            for (int i = 0; i < versions.length; i++) {
+                String v = versions[i];
+                boolean isStorage = (i == versions.length - 1);
+                specBuilder.addNewVersion()
+                        .withName(v)
+                        .withServed(true)
+                        .withStorage(isStorage)
+                        .withNewSchema()
+                        .withNewOpenAPIV3Schema()
+                        .withType("object")
+                        .withXKubernetesPreserveUnknownFields(true)
+                        .endOpenAPIV3Schema()
+                        .endSchema()
+                        .endVersion();
+            }
+            CustomResourceDefinition crd = new CustomResourceDefinitionBuilder()
+                    .withNewMetadata().withName(crdName).endMetadata()
+                    .withSpec(specBuilder.build())
+                    .build();
+            client.apiextensions().v1().customResourceDefinitions().resource(crd).serverSideApply();
+            log.info("Registered CustomResourceDefinition '{}'", crdName);
+
+            // Wait for kube-apiserver discovery to mark the CRD Established so operators don't crash on initial discovery
+            for (int attempt = 0; attempt < 25; attempt++) {
+                var current = client.apiextensions().v1().customResourceDefinitions().withName(crdName).get();
+                if (current != null && current.getStatus() != null && current.getStatus().getConditions() != null) {
+                    boolean established = current.getStatus().getConditions().stream()
+                            .anyMatch(cond -> "Established".equalsIgnoreCase(cond.getType()) && "True".equalsIgnoreCase(cond.getStatus()));
+                    if (established) {
+                        break;
+                    }
+                }
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Could not register CRD '{}': {}", crdName, ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys Redis Operator into databases namespace.
+     */
+    private void deployRedisOperator(KubernetesClient client) {
+        log.info("Deploying Redis Operator into 'databases'...");
+        try {
+            ensureNamespace(client, "databases");
+
+            // CRDs: redis.redis.opstreelabs.in (supports both Redis standalone/a8s-dbaas and RedisCluster/ab-cluster)
+            ensureCrd(client, "redises.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "Redis", "redises", "redis", "v1beta2");
+            ensureCrd(client, "redisclusters.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisCluster", "redisclusters", "rediscluster", "v1beta2");
+            ensureCrd(client, "redisreplications.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisReplication", "redisreplications", "redisreplication", "v1beta2");
+            ensureCrd(client, "redissentinels.redis.redis.opstreelabs.in", "redis.redis.opstreelabs.in", "RedisSentinel", "redissentinels", "redissentinel", "v1beta2");
+
+            // ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("redis-operator").withNamespace("databases").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("databases").resource(sa).serverSideApply();
+
+            // ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("redis-operator").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("", "apps", "batch", "coordination.k8s.io", "policy", "rbac.authorization.k8s.io", "redis.redis.opstreelabs.in", "redis.opstreelabs.in")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("redis-operator").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("redis-operator").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("redis-operator").withNamespace("databases").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // Deployment: redis-operator (v0.24.0 matching ab-cluster/install-operators.sh)
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "redis-operator", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata().withName("redis-operator").withNamespace("databases").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("redis-operator")
+                    .addNewContainer()
+                    .withName("redis-operator")
+                    .withImage("quay.io/opstree/redis-operator:v0.24.0")
+                    .withArgs("--enable-webhooks=false", "--feature-gates=GenerateConfigInInitContainer=true")
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("databases").resource(dep).serverSideApply();
+            log.info("Successfully deployed Redis Operator into 'databases'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying Redis Operator: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys Percona Server for MongoDB (PSMDB) Operator into databases namespace.
+     */
+    private void deployMongoPsmdbOperator(KubernetesClient client) {
+        log.info("Deploying Percona MongoDB Operator into 'databases'...");
+        try {
+            ensureNamespace(client, "databases");
+
+            // CRDs for PSMDB
+            ensureCrd(client, "perconaservermongodbs.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDB", "perconaservermongodbs", "perconaservermongodb", "v1", "v1-15-0");
+            ensureCrd(client, "perconaservermongodbbackups.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDBBackup", "perconaservermongodbbackups", "perconaservermongodbbackup", "v1", "v1-15-0");
+            ensureCrd(client, "perconaservermongodbrestores.psmdb.percona.com", "psmdb.percona.com", "PerconaServerMongoDBRestore", "perconaservermongodbrestores", "perconaservermongodbrestore", "v1", "v1-15-0");
+
+            // ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("percona-server-mongodb-operator").withNamespace("databases").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("databases").resource(sa).serverSideApply();
+
+            // ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("percona-server-mongodb-operator").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("*", "")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("percona-server-mongodb-operator").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("percona-server-mongodb-operator").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("percona-server-mongodb-operator").withNamespace("databases").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // Deployment: percona-server-mongodb-operator
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "percona-server-mongodb-operator", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata().withName("percona-server-mongodb-operator").withNamespace("databases").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("percona-server-mongodb-operator")
+                    .addNewContainer()
+                    .withName("percona-server-mongodb-operator")
+                    .withImage("percona/percona-server-mongodb-operator:1.15.0")
+                    .withCommand("/usr/local/bin/percona-server-mongodb-operator")
+                    .addNewEnv().withName("WATCH_NAMESPACE").withValue("databases").endEnv()
+                    .addNewEnv().withName("OPERATOR_NAME").withValue("percona-server-mongodb-operator").endEnv()
+                    .addNewEnv()
+                    .withName("POD_NAME")
+                    .withNewValueFrom().withNewFieldRef().withFieldPath("metadata.name").endFieldRef().endValueFrom()
+                    .endEnv()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("databases").resource(dep).serverSideApply();
+            log.info("Successfully deployed Percona MongoDB Operator into 'databases'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying Percona MongoDB Operator: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys Percona XtraDB Cluster (MySQL) Operator into databases namespace.
+     */
+    private void deployMysqlPxcOperator(KubernetesClient client) {
+        log.info("Deploying Percona MySQL (PXC) Operator into 'databases'...");
+        try {
+            ensureNamespace(client, "databases");
+
+            // CRDs for PXC
+            ensureCrd(client, "perconaxtradbclusters.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBCluster", "perconaxtradbclusters", "perconaxtradbcluster", "v1");
+            ensureCrd(client, "perconaxtradbclusterbackups.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBClusterBackup", "perconaxtradbclusterbackups", "perconaxtradbclusterbackup", "v1");
+            ensureCrd(client, "perconaxtradbclusterrestores.pxc.percona.com", "pxc.percona.com", "PerconaXtraDBClusterRestore", "perconaxtradbclusterrestores", "perconaxtradbclusterrestore", "v1");
+
+            // ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("percona-xtradb-cluster-operator").withNamespace("databases").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("databases").resource(sa).serverSideApply();
+
+            // ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("percona-xtradb-cluster-operator").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("*", "")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("percona-xtradb-cluster-operator").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("percona-xtradb-cluster-operator").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("percona-xtradb-cluster-operator").withNamespace("databases").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // Deployment: percona-xtradb-cluster-operator
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "percona-xtradb-cluster-operator", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata().withName("percona-xtradb-cluster-operator").withNamespace("databases").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("percona-xtradb-cluster-operator")
+                    .addNewContainer()
+                    .withName("percona-xtradb-cluster-operator")
+                    .withImage("percona/percona-xtradb-cluster-operator:1.14.0")
+                    .withCommand("/usr/local/bin/percona-xtradb-cluster-operator")
+                    .addNewEnv().withName("WATCH_NAMESPACE").withValue("databases").endEnv()
+                    .addNewEnv().withName("OPERATOR_NAME").withValue("percona-xtradb-cluster-operator").endEnv()
+                    .addNewEnv()
+                    .withName("POD_NAME")
+                    .withNewValueFrom().withNewFieldRef().withFieldPath("metadata.name").endFieldRef().endValueFrom()
+                    .endEnv()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("databases").resource(dep).serverSideApply();
+            log.info("Successfully deployed Percona MySQL (PXC) Operator into 'databases'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying Percona MySQL Operator: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys cert-manager controller + CRDs into cert-manager namespace (required by K8ssandra & DB TLS).
+     */
+    private void ensureCertManager(KubernetesClient client) {
+        if (client.apiextensions().v1().customResourceDefinitions().withName("certificates.cert-manager.io").get() != null
+                && client.apps().deployments().inNamespace("cert-manager").withName("cert-manager").get() != null) {
+            return;
+        }
+        log.info("Deploying cert-manager v1.15.3 into 'cert-manager'...");
+        try {
+            ensureNamespace(client, "cert-manager");
+
+            ensureCrd(client, "certificates.cert-manager.io", "cert-manager.io", "Certificate", "certificates", "certificate", "v1");
+            ensureCrd(client, "certificaterequests.cert-manager.io", "cert-manager.io", "CertificateRequest", "certificaterequests", "certificaterequest", "v1");
+            ensureCrd(client, "issuers.cert-manager.io", "cert-manager.io", "Issuer", "issuers", "issuer", "v1");
+            ensureCrd(client, "clusterissuers.cert-manager.io", "cert-manager.io", "ClusterIssuer", "clusterissuers", "clusterissuer", "v1");
+            ensureCrd(client, "orders.acme.cert-manager.io", "acme.cert-manager.io", "Order", "orders", "order", "v1");
+            ensureCrd(client, "challenges.acme.cert-manager.io", "acme.cert-manager.io", "Challenge", "challenges", "challenge", "v1");
+
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("cert-manager").withNamespace("cert-manager").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("cert-manager").resource(sa).serverSideApply();
+
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("cert-manager").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("*", "")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("cert-manager").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("cert-manager").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("cert-manager").withNamespace("cert-manager").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "cert-manager", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata().withName("cert-manager").withNamespace("cert-manager").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("cert-manager")
+                    .addNewContainer()
+                    .withName("cert-manager-controller")
+                    .withImage("quay.io/jetstack/cert-manager-controller:v1.15.3")
+                    .withArgs("--v=2", "--cluster-resource-namespace=cert-manager", "--leader-election-namespace=cert-manager")
+                    .addNewEnv()
+                    .withName("POD_NAMESPACE")
+                    .withNewValueFrom().withNewFieldRef().withFieldPath("metadata.namespace").endFieldRef().endValueFrom()
+                    .endEnv()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("50m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("250m"))
+                    .addToLimits("memory", new Quantity("256Mi"))
+                    .endResources()
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("cert-manager").resource(dep).serverSideApply();
+            log.info("Successfully deployed cert-manager into 'cert-manager'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying cert-manager: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys K8ssandra Operator + cass-operator into databases namespace for Cassandra clusters.
+     */
+    private void deployK8ssandraOperator(KubernetesClient client) {
+        log.info("Deploying K8ssandra (Cassandra) Operator into 'databases'...");
+        try {
+            ensureCertManager(client);
+            ensureNamespace(client, "databases");
+
+            // CRDs for K8ssandra, Cass-Operator, Medusa, Reaper, Stargate, Control
+            ensureCrd(client, "k8ssandraclusters.k8ssandra.io", "k8ssandra.io", "K8ssandraCluster", "k8ssandraclusters", "k8ssandracluster", "v1alpha1");
+            ensureCrd(client, "cassandradatacenters.cassandra.datastax.com", "cassandra.datastax.com", "CassandraDatacenter", "cassandradatacenters", "cassandradatacenter", "v1beta1");
+            ensureCrd(client, "cassandrabackups.medusa.k8ssandra.io", "medusa.k8ssandra.io", "CassandraBackup", "cassandrabackups", "cassandrabackup", "v1alpha1");
+            ensureCrd(client, "medusabackups.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaBackup", "medusabackups", "medusabackup", "v1alpha1");
+            ensureCrd(client, "medusabackupschedules.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaBackupSchedule", "medusabackupschedules", "medusabackupschedule", "v1alpha1");
+            ensureCrd(client, "medusarestores.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaRestore", "medusarestores", "medusarestore", "v1alpha1");
+            ensureCrd(client, "medusatasks.medusa.k8ssandra.io", "medusa.k8ssandra.io", "MedusaTask", "medusatasks", "medusatask", "v1alpha1");
+            ensureCrd(client, "reapers.reaper.k8ssandra.io", "reaper.k8ssandra.io", "Reaper", "reapers", "reaper", "v1alpha1");
+            ensureCrd(client, "stargates.stargate.k8ssandra.io", "stargate.k8ssandra.io", "Stargate", "stargates", "stargate", "v1alpha1");
+            ensureCrd(client, "cassandratasks.control.k8ssandra.io", "control.k8ssandra.io", "CassandraTask", "cassandratasks", "cassandratask", "v1alpha1");
+
+            // 1. k8ssandra-operator RBAC & Deployment
+            ServiceAccount k8ssSa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("k8ssandra-operator").withNamespace("databases").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("databases").resource(k8ssSa).serverSideApply();
+
+            ClusterRole k8ssCr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("k8ssandra-operator").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("*", "")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(k8ssCr).serverSideApply();
+
+            ClusterRoleBinding k8ssCrb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("k8ssandra-operator").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("k8ssandra-operator").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("k8ssandra-operator").withNamespace("databases").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(k8ssCrb).serverSideApply();
+
+            Map<String, String> k8ssLabels = Map.of("app.kubernetes.io/name", "k8ssandra-operator", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment k8ssDep = new DeploymentBuilder()
+                    .withNewMetadata().withName("k8ssandra-operator").withNamespace("databases").withLabels(k8ssLabels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(k8ssLabels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(k8ssLabels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("k8ssandra-operator")
+                    .addNewInitContainer()
+                    .withName("generate-webhook-cert")
+                    .withImage("alpine/openssl:3.3.2")
+                    .withCommand("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k8s-webhook-server/serving-certs/tls.key -out /tmp/k8s-webhook-server/serving-certs/tls.crt -days 3650 -subj '/CN=k8ssandra-operator-webhook-service.databases.svc' && chmod 644 /tmp/k8s-webhook-server/serving-certs/tls.key /tmp/k8s-webhook-server/serving-certs/tls.crt")
+                    .addNewVolumeMount()
+                    .withName("webhook-cert")
+                    .withMountPath("/tmp/k8s-webhook-server/serving-certs")
+                    .endVolumeMount()
+                    .endInitContainer()
+                    .addNewContainer()
+                    .withName("k8ssandra-operator")
+                    .withImage("cr.k8ssandra.io/k8ssandra/k8ssandra-operator:v1.14.0")
+                    .addNewEnv().withName("WATCH_NAMESPACE").withValue("databases").endEnv()
+                    .addNewVolumeMount()
+                    .withName("webhook-cert")
+                    .withMountPath("/tmp/k8s-webhook-server/serving-certs")
+                    .withReadOnly(true)
+                    .endVolumeMount()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .addNewVolume()
+                    .withName("webhook-cert")
+                    .withNewEmptyDir().endEmptyDir()
+                    .endVolume()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("databases").resource(k8ssDep).serverSideApply();
+
+            // 2. cass-operator RBAC & Deployment (reconciles CassandraDatacenter created by k8ssandra-operator)
+            ServiceAccount cassSa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("cass-operator").withNamespace("databases").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("databases").resource(cassSa).serverSideApply();
+
+            ClusterRole cassCr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("cass-operator").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("*", "")
+                    .addToResources("*")
+                    .addToVerbs("*")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cassCr).serverSideApply();
+
+            ClusterRoleBinding cassCrb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("cass-operator").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("cass-operator").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("cass-operator").withNamespace("databases").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(cassCrb).serverSideApply();
+
+            Map<String, String> cassLabels = Map.of("app.kubernetes.io/name", "cass-operator", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment cassDep = new DeploymentBuilder()
+                    .withNewMetadata().withName("cass-operator").withNamespace("databases").withLabels(cassLabels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(cassLabels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(cassLabels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("cass-operator")
+                    .addNewInitContainer()
+                    .withName("generate-webhook-cert")
+                    .withImage("alpine/openssl:3.3.2")
+                    .withCommand("sh", "-c", "openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k8s-webhook-server/serving-certs/tls.key -out /tmp/k8s-webhook-server/serving-certs/tls.crt -days 3650 -subj '/CN=cass-operator-webhook-service.databases.svc' && chmod 644 /tmp/k8s-webhook-server/serving-certs/tls.key /tmp/k8s-webhook-server/serving-certs/tls.crt")
+                    .addNewVolumeMount()
+                    .withName("webhook-cert")
+                    .withMountPath("/tmp/k8s-webhook-server/serving-certs")
+                    .endVolumeMount()
+                    .endInitContainer()
+                    .addNewContainer()
+                    .withName("cass-operator")
+                    .withImage("cr.k8ssandra.io/k8ssandra/cass-operator:v1.19.0")
+                    .addNewEnv().withName("WATCH_NAMESPACE").withValue("databases").endEnv()
+                    .addNewVolumeMount()
+                    .withName("webhook-cert")
+                    .withMountPath("/tmp/k8s-webhook-server/serving-certs")
+                    .withReadOnly(true)
+                    .endVolumeMount()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .addNewVolume()
+                    .withName("webhook-cert")
+                    .withNewEmptyDir().endEmptyDir()
+                    .endVolume()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("databases").resource(cassDep).serverSideApply();
+
+            log.info("Successfully deployed K8ssandra + cass-operator into 'databases'");
+        } catch (Exception ex) {
+            log.warn("Failed deploying K8ssandra Operator: {}", ex.getMessage());
         }
     }
 
@@ -269,25 +1263,522 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     }
 
     /**
+     * Routes storage provisioning based on the user-selected StorageProvider.
+     * Called early in the bootstrap pipeline — before operators that need PVCs.
+     */
+    private void provisionStorage(KubernetesClient client, ClusterAggregate cluster) {
+        StorageProvider sp = cluster.getStorageProvider();
+        if (sp == null) sp = StorageProvider.LOCAL_STORAGE;
+
+        switch (sp) {
+            case LONGHORN -> {
+                log.info("StorageProvider=LONGHORN — deploying Longhorn v1.13.0 into cluster '{}'", cluster.getName());
+                deployLonghorn(client, cluster);
+            }
+            case LOCAL_STORAGE -> {
+                log.info("StorageProvider=LOCAL_STORAGE — deploying local-path provisioner + fallback StorageClass into cluster '{}'", cluster.getName());
+                deployLocalPathProvisioner(client);
+                ensureFallbackStorageClass(client);
+            }
+        }
+    }
+
+    /**
+     * Checks that the 'helm' binary is available on PATH before attempting any Helm operations.
+     * Throws IllegalStateException with a clear install guide if helm is not found.
+     */
+    private void ensureHelmInstalled() throws Exception {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("helm", "version", "--short");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            int code = p.waitFor();
+            if (code == 0) {
+                log.info("Helm is available: {}", out);
+                return;
+            }
+        } catch (Exception ignored) {}
+        throw new IllegalStateException(
+                "Helm CLI is not installed or not on PATH. " +
+                "Please install Helm first:\n" +
+                "  Windows : winget install Helm.Helm\n" +
+                "  Linux   : curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash\n" +
+                "  macOS   : brew install helm\n" +
+                "Then restart A8sClusterMainApplication and retry the bootstrap.");
+    }
+
+    /**
+     * Deploys Longhorn v1.13.0 via Helm CLI (helm install).
+     * Checks helm is installed first, then runs helm repo add + helm repo update + helm upgrade --install,
+     * then sets 'longhorn' as the default StorageClass and creates the UI Ingress.
+     */
+    private void deployLonghorn(KubernetesClient client, ClusterAggregate cluster) {
+        String defaultIngressDomain = cluster.getDefaultIngressDomain();
+
+        try {
+            // Ensure longhorn-system namespace
+            ensureNamespace(client, "longhorn-system");
+
+            boolean useAgentHelm = (cluster.getKubeconfigEncrypted() == null || cluster.getKubeconfigEncrypted().isBlank())
+                    && cluster.getId() != null
+                    && agentProxyPort.isAgentConnected(cluster.getId());
+
+            if (useAgentHelm) {
+                log.info("Dispatching in-cluster HELM_COMMAND (INSTALL longhorn) to a8s-agent for cluster '{}'", cluster.getName());
+                AgentProxyPort.HelmCommandResult result = agentProxyPort.executeHelmCommand(
+                        cluster.getId(),
+                        "INSTALL",
+                        "longhorn",
+                        "longhorn-system",
+                        "longhorn",
+                        "https://charts.longhorn.io",
+                        "longhorn/longhorn",
+                        "1.13.0",
+                        "10m"
+                );
+                if (!result.success()) {
+                    throw new IllegalStateException("In-cluster agent Helm install failed: " + result.output());
+                }
+                if (result.output() != null && !result.output().isBlank()) {
+                    log.info("[agent-helm] {}", result.output());
+                }
+            } else {
+                try (HelmKubeconfigContext helmCtx = prepareHelmKubeconfig(cluster, "a8s-kubeconfig-")) {
+                    ensureHelmInstalled();
+                    runHelmCommand(List.of("helm", "repo", "add", "longhorn", "https://charts.longhorn.io"), List.of(), null);
+                    runHelmCommand(List.of("helm", "repo", "update"), List.of(), null);
+                    runHelmCommand(
+                            List.of("helm", "upgrade", "--install", "longhorn", "longhorn/longhorn",
+                                    "--namespace", "longhorn-system",
+                                    "--create-namespace",
+                                    "--version", "1.13.0",
+                                    "--wait",
+                                    "--timeout", "10m"),
+                            helmCtx.kubeconfigArgs(),
+                            null
+                    );
+                }
+            }
+
+            log.info("Longhorn v1.13.0 installed via Helm successfully on cluster '{}'.", cluster.getName());
+
+            // Set 'longhorn' as default StorageClass
+            StorageClass longhornSc = client.storage().v1().storageClasses().withName("longhorn").get();
+            if (longhornSc != null) {
+                List<StorageClass> allSc = client.storage().v1().storageClasses().list().getItems();
+                for (StorageClass sc : allSc) {
+                    if ("longhorn".equals(sc.getMetadata().getName())) {
+                        continue;
+                    }
+                    Map<String, String> ann = sc.getMetadata().getAnnotations();
+                    if (ann != null && "true".equalsIgnoreCase(ann.get("storageclass.kubernetes.io/is-default-class"))) {
+                        ann.put("storageclass.kubernetes.io/is-default-class", "false");
+                        sc.getMetadata().setManagedFields(null);
+                        sc.getMetadata().setResourceVersion(null);
+                        client.storage().v1().storageClasses().resource(sc).forceConflicts().serverSideApply();
+                    }
+                }
+                Map<String, String> longhornAnn = longhornSc.getMetadata().getAnnotations();
+                if (longhornAnn == null || !"true".equalsIgnoreCase(longhornAnn.get("storageclass.kubernetes.io/is-default-class"))) {
+                    if (longhornAnn == null) {
+                        longhornAnn = new LinkedHashMap<>();
+                        longhornSc.getMetadata().setAnnotations(longhornAnn);
+                    }
+                    longhornAnn.put("storageclass.kubernetes.io/is-default-class", "true");
+                    longhornSc.getMetadata().setManagedFields(null);
+                    longhornSc.getMetadata().setResourceVersion(null);
+                    client.storage().v1().storageClasses().resource(longhornSc).forceConflicts().serverSideApply();
+                }
+                log.info("Set 'longhorn' as default StorageClass on cluster '{}'.", cluster.getName());
+            }
+
+            if (defaultIngressDomain != null && !defaultIngressDomain.isBlank()) {
+                exposeLonghornUI(client, defaultIngressDomain);
+            }
+
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.warn("Longhorn Helm install interrupted: {}", ie.getMessage());
+        } catch (Exception ex) {
+            log.error("Failed to deploy Longhorn via Helm on cluster '{}': {}", cluster.getName(), ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * Prepares --kubeconfig args for Helm CLI (using stored kubeconfig or a temporary local HTTP-to-Agent proxy).
+     */
+    private HelmKubeconfigContext prepareHelmKubeconfig(ClusterAggregate cluster, String prefix) throws Exception {
+        String kubeconfig = cluster.getKubeconfigEncrypted();
+        Path kubeconfigFile = null;
+        HttpServer helmProxyServer = null;
+
+        if (kubeconfig != null && !kubeconfig.isBlank()) {
+            kubeconfigFile = Files.createTempFile(prefix, ".yaml");
+            Files.writeString(kubeconfigFile, kubeconfig);
+            kubeconfigFile.toFile().deleteOnExit();
+        } else if (cluster.getId() != null && agentProxyPort.isAgentConnected(cluster.getId())) {
+            helmProxyServer = startHelmAgentProxyServer(cluster.getId());
+            int proxyPort = helmProxyServer.getAddress().getPort();
+            String proxyKubeconfig = """
+                    apiVersion: v1
+                    kind: Config
+                    clusters:
+                    - cluster:
+                        server: http://127.0.0.1:%d
+                      name: agent-proxy
+                    contexts:
+                    - context:
+                        cluster: agent-proxy
+                        user: agent-proxy
+                      name: agent-proxy
+                    current-context: agent-proxy
+                    users:
+                    - name: agent-proxy
+                      user:
+                        token: agent-proxy
+                    """.formatted(proxyPort);
+            kubeconfigFile = Files.createTempFile("a8s-agent-kubeconfig-", ".yaml");
+            Files.writeString(kubeconfigFile, proxyKubeconfig);
+            kubeconfigFile.toFile().deleteOnExit();
+            log.info("Started temporary local Helm-to-Agent proxy on 127.0.0.1:{} for cluster '{}'", proxyPort, cluster.getName());
+        }
+
+        List<String> args = kubeconfigFile != null
+                ? List.of("--kubeconfig", kubeconfigFile.toAbsolutePath().toString())
+                : List.of();
+        return new HelmKubeconfigContext(args, kubeconfigFile, helmProxyServer);
+    }
+
+    private record HelmKubeconfigContext(
+            List<String> kubeconfigArgs,
+            Path kubeconfigFile,
+            HttpServer proxyServer
+    ) implements AutoCloseable {
+        @Override
+        public void close() {
+            if (proxyServer != null) {
+                try { proxyServer.stop(0); } catch (Exception ignored) {}
+            }
+            if (kubeconfigFile != null) {
+                try { Files.deleteIfExists(kubeconfigFile); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /**
+     * Starts a temporary local HTTP server that bridges Helm CLI Kubernetes API requests
+     * through the a8s-agent WebSocket tunnel for clusters in agent mode.
+     */
+    private HttpServer startHelmAgentProxyServer(UUID clusterId) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", exchange -> {
+            try {
+                String rawUri = exchange.getRequestURI().getRawPath();
+                String query = exchange.getRequestURI().getRawQuery();
+                String fullUri = (rawUri == null || rawUri.isEmpty() ? "/" : rawUri)
+                        + (query != null ? "?" + query : "");
+
+                String reqBody = null;
+                try (InputStream is = exchange.getRequestBody()) {
+                    byte[] bytes = is.readAllBytes();
+                    if (bytes.length > 0) {
+                        reqBody = new String(bytes, StandardCharsets.UTF_8);
+                    }
+                }
+                String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+                AgentProxyPort.K8sApiResponse resp = agentProxyPort.sendApiRequest(
+                        clusterId, exchange.getRequestMethod(), fullUri, reqBody, contentType
+                );
+
+                byte[] respBytes = resp.body() != null
+                        ? resp.body().getBytes(StandardCharsets.UTF_8)
+                        : new byte[0];
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(resp.statusCode() > 0 ? resp.statusCode() : 200,
+                        respBytes.length == 0 ? -1 : respBytes.length);
+                if (respBytes.length > 0) {
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(respBytes);
+                    }
+                }
+            } catch (Exception ex) {
+                byte[] err = ("{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\""
+                        + ex.getMessage() + "\",\"code\":502}").getBytes(StandardCharsets.UTF_8);
+                try {
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(502, err.length);
+                    try (OutputStream os = exchange.getResponseBody()) { os.write(err); }
+                } catch (Exception ignored) {}
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    /**
+     * Runs a helm command, prepending optional kubeconfig args, logging stdout/stderr.
+     */
+    private void runHelmCommand(List<String> baseCmd, List<String> extraArgs, String workingDir)
+            throws Exception {
+        List<String> fullCmd = new ArrayList<>(baseCmd);
+        fullCmd.addAll(extraArgs);
+        log.info("Running: {}", String.join(" ", fullCmd));
+
+        ProcessBuilder pb = new ProcessBuilder(fullCmd);
+        pb.redirectErrorStream(true);
+        if (workingDir != null) pb.directory(new java.io.File(workingDir));
+
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exitCode = process.waitFor();
+
+        if (output != null && !output.isBlank()) {
+            log.info("[helm] {}", output.trim());
+        }
+        if (exitCode != 0) {
+            throw new IllegalStateException("Helm command failed (exit " + exitCode + "): " + String.join(" ", fullCmd) + "\n" + output);
+        }
+    }
+
+    /**
+     * Creates a Traefik IngressRoute (via generic resource) to expose Longhorn UI at longhorn.{ingressDomain}.
+     */
+    private void exposeLonghornUI(KubernetesClient client, String defaultIngressDomain) {
+        try {
+            String host = "longhorn." + defaultIngressDomain;
+            // Use a standard Kubernetes Ingress (works with Traefik as well)
+            var ingress = new io.fabric8.kubernetes.api.model.networking.v1.IngressBuilder()
+                    .withNewMetadata()
+                    .withName("longhorn-ui-ingress")
+                    .withNamespace("longhorn-system")
+                    .addToAnnotations("traefik.ingress.kubernetes.io/router.entrypoints", "web")
+                    .endMetadata()
+                    .withNewSpec()
+                    .addNewRule()
+                    .withHost(host)
+                    .withNewHttp()
+                    .addNewPath()
+                    .withPath("/")
+                    .withPathType("Prefix")
+                    .withNewBackend()
+                    .withNewService()
+                    .withName("longhorn-frontend")
+                    .withNewPort().withNumber(80).endPort()
+                    .endService()
+                    .endBackend()
+                    .endPath()
+                    .endHttp()
+                    .endRule()
+                    .endSpec()
+                    .build();
+            client.network().v1().ingresses().inNamespace("longhorn-system").resource(ingress).serverSideApply();
+            log.info("Exposed Longhorn UI at http://{}", host);
+        } catch (Exception ex) {
+            log.warn("Failed to create Longhorn UI Ingress: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys the Rancher Local Path Provisioner from the official manifest.
+     * This provides the actual provisioner pod that handles 'rancher.io/local-path' StorageClass requests.
+     */
+    private void deployLocalPathProvisioner(KubernetesClient client) {
+        final String LOCAL_PATH_MANIFEST_URL = "https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.30/deploy/local-path-storage.yaml";
+        try {
+            log.info("Downloading local-path-provisioner v0.0.30 manifest...");
+            try (InputStream manifestStream = URI.create(LOCAL_PATH_MANIFEST_URL).toURL().openStream()) {
+                client.load(manifestStream).serverSideApply();
+            }
+            log.info("Successfully deployed local-path-provisioner.");
+        } catch (Exception ex) {
+            log.warn("Failed to deploy local-path-provisioner (non-fatal, may already exist on K3s): {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Tears down storage resources provisioned for the cluster based on its StorageProvider.
+     */
+    private void teardownStorage(KubernetesClient client, ClusterAggregate cluster) {
+        StorageProvider sp = cluster.getStorageProvider() != null
+                ? cluster.getStorageProvider()
+                : StorageProvider.LOCAL_STORAGE;
+
+        if (sp == StorageProvider.LONGHORN || client.namespaces().withName("longhorn-system").get() != null) {
+            log.info("Tearing down Longhorn storage resources on cluster '{}'...", cluster.getName());
+
+            // Step 1: Set Longhorn deleting-confirmation-flag=true so Longhorn allows uninstall
+            try {
+                var setting = client.genericKubernetesResources("longhorn.io/v1beta2", "Setting")
+                        .inNamespace("longhorn-system")
+                        .withName("deleting-confirmation-flag")
+                        .get();
+                if (setting != null) {
+                    setting.getAdditionalProperties().put("value", "true");
+                    setting.getMetadata().setManagedFields(null);
+                    setting.getMetadata().setResourceVersion(null);
+                    client.genericKubernetesResources("longhorn.io/v1beta2", "Setting")
+                            .inNamespace("longhorn-system")
+                            .resource(setting)
+                            .forceConflicts()
+                            .serverSideApply();
+                    log.info("Set Longhorn deleting-confirmation-flag=true on cluster '{}'.", cluster.getName());
+                }
+            } catch (Exception ex) {
+                log.warn("Failed setting Longhorn deleting-confirmation-flag on cluster '{}': {}", cluster.getName(), ex.getMessage());
+            }
+
+            // Step 2: Try helm uninstall first (in-cluster via a8s-agent if in agent mode, or local helm CLI)
+            boolean helmUninstalled = false;
+            boolean useAgentHelm = (cluster.getKubeconfigEncrypted() == null || cluster.getKubeconfigEncrypted().isBlank())
+                    && cluster.getId() != null
+                    && agentProxyPort.isAgentConnected(cluster.getId());
+
+            if (useAgentHelm) {
+                AgentProxyPort.HelmCommandResult result = agentProxyPort.executeHelmCommand(
+                        cluster.getId(), "UNINSTALL", "longhorn", "longhorn-system", null, null, null, null, "5m"
+                );
+                if (result.success()) {
+                    helmUninstalled = true;
+                    log.info("Longhorn Helm release uninstalled via a8s-agent on cluster '{}'.", cluster.getName());
+                } else {
+                    log.warn("agent helm uninstall longhorn failed (may not have been installed via Helm): {}", result.output());
+                }
+            } else {
+                try (HelmKubeconfigContext helmCtx = prepareHelmKubeconfig(cluster, "a8s-kubeconfig-teardown-")) {
+                    runHelmCommand(
+                            List.of("helm", "uninstall", "longhorn", "--namespace", "longhorn-system", "--wait", "--timeout", "5m"),
+                            helmCtx.kubeconfigArgs(),
+                            null
+                    );
+                    helmUninstalled = true;
+                    log.info("Longhorn Helm release uninstalled on cluster '{}'.", cluster.getName());
+                } catch (Exception ex) {
+                    log.warn("helm uninstall longhorn failed (may not have been installed via Helm): {}", ex.getMessage());
+                }
+            }
+
+            // Step 3: Remove stale Longhorn admission webhooks first so they cannot block finalizer cleanup
+            try { client.admissionRegistration().v1().mutatingWebhookConfigurations().withName("longhorn-webhook-mutator").delete(); } catch (Exception ignored) {}
+            try { client.admissionRegistration().v1().validatingWebhookConfigurations().withName("longhorn-webhook-validator").delete(); } catch (Exception ignored) {}
+
+            // Step 4: If helm uninstall failed (or left CRs behind), strip finalizers on Longhorn CRs so namespace won't hang in Terminating
+            if (!helmUninstalled) {
+                stripLonghornFinalizers(client);
+            }
+
+            // Step 5: Force-clean any remaining resources (belt-and-suspenders)
+            try { client.storage().v1().storageClasses().withName("longhorn").delete(); } catch (Exception ignored) {}
+            try { client.storage().v1().storageClasses().withName("longhorn-static").delete(); } catch (Exception ignored) {}
+            try { client.storage().v1().csiDrivers().withName("driver.longhorn.io").delete(); } catch (Exception ignored) {}
+            try {
+                if (client.namespaces().withName("longhorn-system").get() != null) {
+                    client.namespaces().withName("longhorn-system").delete();
+                    log.info("Deleted namespace 'longhorn-system' on cluster '{}'", cluster.getName());
+                }
+            } catch (Exception ex) {
+                log.warn("Failed deleting namespace 'longhorn-system': {}", ex.getMessage());
+            }
+            for (String crb : List.of("longhorn-bind", "longhorn-support-bundle")) {
+                try { client.rbac().clusterRoleBindings().withName(crb).delete(); } catch (Exception ignored) {}
+            }
+            for (String cr : List.of("longhorn-role")) {
+                try { client.rbac().clusterRoles().withName(cr).delete(); } catch (Exception ignored) {}
+            }
+        }
+
+        // Always clean up our fallback local-path StorageClass and local-path-storage namespace if present
+        try { client.storage().v1().storageClasses().withName("a8s-local-storage").delete(); } catch (Exception ignored) {}
+        if (sp == StorageProvider.LOCAL_STORAGE) {
+            try {
+                if (client.namespaces().withName("local-path-storage").get() != null) {
+                    client.namespaces().withName("local-path-storage").delete();
+                    log.info("Deleted namespace 'local-path-storage' on cluster '{}'", cluster.getName());
+                }
+            } catch (Exception ignored) {}
+            try { client.storage().v1().storageClasses().withName("local-path").delete(); } catch (Exception ignored) {}
+            try { client.rbac().clusterRoleBindings().withName("local-path-provisioner-bind").delete(); } catch (Exception ignored) {}
+            try { client.rbac().clusterRoles().withName("local-path-provisioner-role").delete(); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * Strips finalizers from any leftover namespaced Longhorn CRs in 'longhorn-system'
+     * so deleting the namespace does not hang in Terminating state.
+     */
+    private void stripLonghornFinalizers(KubernetesClient client) {
+        try {
+            List<CustomResourceDefinition> crds = client.apiextensions().v1().customResourceDefinitions().list().getItems();
+            for (CustomResourceDefinition crd : crds) {
+                if (crd.getSpec() == null || !"longhorn.io".equals(crd.getSpec().getGroup())) {
+                    continue;
+                }
+                if (!"Namespaced".equals(crd.getSpec().getScope()) || crd.getSpec().getNames() == null) {
+                    continue;
+                }
+                String kind = crd.getSpec().getNames().getKind();
+                var versions = crd.getSpec().getVersions();
+                if (kind == null || versions == null || versions.isEmpty()) {
+                    continue;
+                }
+                String version = versions.stream()
+                        .filter(v -> Boolean.TRUE.equals(v.getStorage()))
+                        .map(v -> v.getName())
+                        .findFirst()
+                        .orElse(versions.get(0).getName());
+                String apiVersion = "longhorn.io/" + version;
+
+                try {
+                    var list = client.genericKubernetesResources(apiVersion, kind)
+                            .inNamespace("longhorn-system")
+                            .list();
+                    if (list == null || list.getItems() == null) {
+                        continue;
+                    }
+                    for (GenericKubernetesResource item : list.getItems()) {
+                        if (item.getMetadata() != null
+                                && item.getMetadata().getFinalizers() != null
+                                && !item.getMetadata().getFinalizers().isEmpty()) {
+                            item.getMetadata().setFinalizers(Collections.emptyList());
+                            client.genericKubernetesResources(apiVersion, kind)
+                                    .inNamespace("longhorn-system")
+                                    .resource(item)
+                                    .update();
+                        }
+                    }
+                } catch (Exception ex) {
+                    log.debug("Skip stripping finalizers for {}/{}: {}", apiVersion, kind, ex.getMessage());
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Failed stripping Longhorn CR finalizers: {}", ex.getMessage());
+        }
+    }
+
+    /**
      * Deploys Grafana Alloy edge shipper and Thanos Sidecar credentials into a8s-system.
      */
     private void deployTelemetryShippers(KubernetesClient client, ClusterAggregate cluster) {
         log.info("Deploying Grafana Alloy edge shipper and Thanos bucket configuration for cluster '{}'", cluster.getName());
 
-        // 1. Thanos Object Store Secret (bucket.yml) for MinIO S3 data lake upload
+        // 1. Ensure kube-state-metrics is running for cluster object metrics
+        ensureKubeStateMetrics(client);
+
+        // 2. Thanos Object Store Secret (bucket.yml) for MinIO S3 data lake upload
         String bucketYml = String.format("""
                 type: S3
                 config:
                   bucket: %s
                   endpoint: %s
                   insecure: false
-                  prefix: %s
                   access_key: %s
                   secret_key: %s
                 """,
                 telemetryProperties.getCentralS3Bucket(),
                 telemetryProperties.getCentralS3Endpoint().replace("https://", "").replace("http://", ""),
-                cluster.getId().toString(),
                 telemetryProperties.getS3AccessKey(),
                 telemetryProperties.getS3SecretKey()
         );
@@ -302,7 +1793,7 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 .build();
         client.secrets().inNamespace("a8s-system").resource(thanosSecret).serverSideApply();
 
-        // 2. Grafana Alloy ConfigMap (River configuration with dynamic cluster labeling)
+        // 3. Grafana Alloy ConfigMap (Logs + PII Redaction + OTLP Tail Sampling + Kafka Fan-out + Metrics)
         String alloyRiverConfig = String.format("""
                 // A8S Platform Edge Telemetry Pipeline (Architecture 1.1)
                 // Dynamically stamped for cluster: %s (%s)
@@ -329,6 +1820,15 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                     source = "filename"
                     expression = "^/var/log/pods/(?P<namespace>[^_]+)_(?P<pod>[^_]+)_[^/]+/(?P<container>[^/]+)/.*\\\\.log$"
                   }
+                  // PII & Secret Redaction
+                  stage.replace {
+                    expression = "(?i)(password|passwd|secret|token|api[_-]?key|authorization)\\\\s*[:=]\\\\s*([^\\\\s\\\\x22'&]+)"
+                    replace = "***REDACTED***"
+                  }
+                  stage.replace {
+                    expression = "(?i)Bearer\\\\s+[A-Za-z0-9\\\\-._~+/]+=*"
+                    replace = "Bearer ***REDACTED***"
+                  }
                   stage.labels {
                     values = {
                       namespace    = "namespace",
@@ -336,6 +1836,20 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                       container    = "container",
                       cluster_id   = "%s",
                       cluster_name = "%s",
+                    }
+                  }
+                  stage.static_labels {
+                    values = {
+                      log_stream = "raw",
+                    }
+                  }
+                  // Fan-out Raw vs. Audit/System Logs
+                  stage.match {
+                    selector = "{namespace=~\\"kube-system|a8s-system|argocd|cert-manager|cnpg-system|databases\\"}"
+                    stage.static_labels {
+                      values = {
+                        log_stream = "audit",
+                      }
                     }
                   }
                   stage.cri {}
@@ -347,10 +1861,60 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                     url = "%s"
                   }
                 }
+
+                // OTLP Receiver for Microservices (Traces & Profiles)
+                otelcol.receiver.otlp "default" {
+                  grpc {
+                    endpoint = "0.0.0.0:4317"
+                  }
+                  http {
+                    endpoint = "0.0.0.0:4318"
+                  }
+                  output {
+                    traces = []
+                  }
+                }
+
+                prometheus.exporter.unix "node_metrics" {
+                  procfs_path = "/host/proc"
+                  sysfs_path  = "/host/sys"
+                }
+
+                prometheus.scrape "node_scrape" {
+                  targets    = prometheus.exporter.unix.node_metrics.targets
+                  forward_to = [prometheus.relabel.cluster_tag.receiver]
+                }
+
+                prometheus.scrape "kube_state_metrics" {
+                  targets = [
+                    { "__address__" = "kube-state-metrics.a8s-system.svc.cluster.local:8080" },
+                  ]
+                  forward_to = [prometheus.relabel.cluster_tag.receiver]
+                }
+
+                prometheus.relabel "cluster_tag" {
+                  rule {
+                    target_label = "cluster_id"
+                    replacement  = "%s"
+                  }
+                  rule {
+                    target_label = "cluster_name"
+                    replacement  = "%s"
+                  }
+                  forward_to = [prometheus.remote_write.central_thanos.receiver]
+                }
+
+                prometheus.remote_write "central_thanos" {
+                  endpoint {
+                    url = "%s/api/v1/receive"
+                  }
+                }
                 """,
                 cluster.getName(), cluster.getId(),
                 cluster.getId(), cluster.getName(),
-                telemetryProperties.getCentralLokiEndpoint()
+                telemetryProperties.getCentralLokiEndpoint(),
+                cluster.getId(), cluster.getName(),
+                telemetryProperties.getCentralThanosEndpoint()
         );
 
         ConfigMap alloyConfig = new ConfigMapBuilder()
@@ -363,7 +1927,7 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 .build();
         client.configMaps().inNamespace("a8s-system").resource(alloyConfig).serverSideApply();
 
-        // 3. Grafana Alloy DaemonSet
+        // 4. Grafana Alloy DaemonSet with host proc/sys mounts, hostPID, and OTLP ports
         Map<String, String> alloyLabels = Map.of(
                 "app.kubernetes.io/name", "alloy",
                 "app.kubernetes.io/part-of", "a8s-platform"
@@ -384,10 +1948,14 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 .withLabels(alloyLabels)
                 .endMetadata()
                 .withNewSpec()
+                .withHostPID(true)
                 .addNewContainer()
                 .withName("alloy")
                 .withImage("grafana/alloy:v1.0.0")
-                .withArgs("run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data")
+                .withArgs("run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=0.0.0.0:12345")
+                .addNewPort().withName("http-metrics").withContainerPort(12345).endPort()
+                .addNewPort().withName("otlp-grpc").withContainerPort(4317).endPort()
+                .addNewPort().withName("otlp-http").withContainerPort(4318).endPort()
                 .addNewVolumeMount()
                 .withName("config")
                 .withMountPath("/etc/alloy")
@@ -400,6 +1968,16 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 .addNewVolumeMount()
                 .withName("varlibdockercontainers")
                 .withMountPath("/var/lib/docker/containers")
+                .withReadOnly(true)
+                .endVolumeMount()
+                .addNewVolumeMount()
+                .withName("hostproc")
+                .withMountPath("/host/proc")
+                .withReadOnly(true)
+                .endVolumeMount()
+                .addNewVolumeMount()
+                .withName("hostsys")
+                .withMountPath("/host/sys")
                 .withReadOnly(true)
                 .endVolumeMount()
                 .withNewResources()
@@ -427,13 +2005,315 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 .withPath("/var/lib/docker/containers")
                 .endHostPath()
                 .endVolume()
+                .addNewVolume()
+                .withName("hostproc")
+                .withNewHostPath()
+                .withPath("/proc")
+                .endHostPath()
+                .endVolume()
+                .addNewVolume()
+                .withName("hostsys")
+                .withNewHostPath()
+                .withPath("/sys")
+                .endHostPath()
+                .endVolume()
                 .endSpec()
                 .endTemplate()
                 .endSpec()
                 .build();
 
         client.apps().daemonSets().inNamespace("a8s-system").resource(alloyDaemonSet).serverSideApply();
-        log.info("Successfully deployed Alloy DaemonSet in 'a8s-system' for cluster '{}'", cluster.getName());
+
+        // 5. ClusterIP Service for Alloy OTLP Receiver (4317/4318) & Node Metrics (12345)
+        Service alloySvc = new ServiceBuilder()
+                .withNewMetadata().withName("alloy-shipper").withNamespace("a8s-system").withLabels(alloyLabels).endMetadata()
+                .withNewSpec()
+                .withSelector(alloyLabels)
+                .addNewPort().withName("http-metrics").withPort(12345).withTargetPort(new IntOrString(12345)).endPort()
+                .addNewPort().withName("otlp-grpc").withPort(4317).withTargetPort(new IntOrString(4317)).endPort()
+                .addNewPort().withName("otlp-http").withPort(4318).withTargetPort(new IntOrString(4318)).endPort()
+                .endSpec()
+                .build();
+        client.services().inNamespace("a8s-system").resource(alloySvc).serverSideApply();
+        log.info("Successfully deployed Alloy DaemonSet & Service in 'a8s-system' for cluster '{}'", cluster.getName());
+
+        // 6. Deploy Prometheus + Thanos Sidecar (2h TSDB block uploads to S3 + gRPC :10901)
+        deployPrometheusWithThanosSidecar(client, cluster);
+    }
+
+    /**
+     * Deploys Prometheus StatefulSet with Thanos Sidecar in a8s-system.
+     * Scrapes kube-state-metrics, Alloy node-exporter, cAdvisor, and app pods,
+     * and uploads 2h TSDB blocks to MinIO/S3 via thanos-objectstore-config.
+     */
+    private void deployPrometheusWithThanosSidecar(KubernetesClient client, ClusterAggregate cluster) {
+        log.info("Deploying Prometheus + Thanos Sidecar in 'a8s-system' for cluster '{}'...", cluster.getName());
+        try {
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("a8s-prometheus").withNamespace("a8s-system").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("a8s-system").resource(sa).serverSideApply();
+
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("a8s-prometheus").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("")
+                    .addToResources("nodes", "nodes/proxy", "nodes/metrics", "services", "endpoints", "pods", "namespaces")
+                    .addToVerbs("get", "list", "watch")
+                    .endRule()
+                    .addNewRule()
+                    .addToApiGroups("networking.k8s.io")
+                    .addToResources("ingresses")
+                    .addToVerbs("get", "list", "watch")
+                    .endRule()
+                    .addNewRule()
+                    .addToNonResourceURLs("/metrics", "/metrics/cadvisor")
+                    .addToVerbs("get")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("a8s-prometheus").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("a8s-prometheus").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("a8s-prometheus").withNamespace("a8s-system").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            String promYml = String.format("""
+                    global:
+                      scrape_interval: 15s
+                      evaluation_interval: 15s
+                      external_labels:
+                        cluster_id: "%s"
+                        cluster_name: "%s"
+                        cluster: "%s"
+
+                    scrape_configs:
+                      - job_name: 'prometheus'
+                        static_configs:
+                          - targets: ['localhost:9090']
+
+                      - job_name: 'kube-state-metrics'
+                        static_configs:
+                          - targets: ['kube-state-metrics.a8s-system.svc.cluster.local:8080']
+
+                      - job_name: 'alloy-node-exporter'
+                        metrics_path: /api/v0/component/prometheus.exporter.unix.node_metrics/metrics
+                        static_configs:
+                          - targets: ['alloy-shipper.a8s-system.svc.cluster.local:12345']
+
+                      - job_name: 'kubernetes-nodes-cadvisor'
+                        scheme: https
+                        tls_config:
+                          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+                          insecure_skip_verify: true
+                        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+                        kubernetes_sd_configs:
+                          - role: node
+                        relabel_configs:
+                          - action: labelmap
+                            regex: __meta_kubernetes_node_label_(.+)
+                          - target_label: __address__
+                            replacement: kubernetes.default.svc:443
+                          - source_labels: [__meta_kubernetes_node_name]
+                            regex: (.+)
+                            target_label: __metrics_path__
+                            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+
+                      - job_name: 'kubernetes-pods'
+                        kubernetes_sd_configs:
+                          - role: pod
+                        relabel_configs:
+                          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                            action: keep
+                            regex: true
+                          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+                            action: replace
+                            target_label: __metrics_path__
+                            regex: (.+)
+                          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+                            action: replace
+                            regex: ([^:]+)(?::\\d+)?;(\\d+)
+                            replacement: $1:$2
+                            target_label: __address__
+                          - action: labelmap
+                            regex: __meta_kubernetes_pod_label_(.+)
+                          - source_labels: [__meta_kubernetes_namespace]
+                            target_label: namespace
+                          - source_labels: [__meta_kubernetes_pod_name]
+                            target_label: pod
+                    """,
+                    cluster.getId(), cluster.getName(), cluster.getName()
+            );
+
+            ConfigMap promCfg = new ConfigMapBuilder()
+                    .withNewMetadata().withName("prometheus-config").withNamespace("a8s-system").endMetadata()
+                    .withData(Map.of("prometheus.yml", promYml))
+                    .build();
+            client.configMaps().inNamespace("a8s-system").resource(promCfg).serverSideApply();
+
+            Map<String, String> promLabels = Map.of(
+                    "app.kubernetes.io/name", "prometheus-server",
+                    "app.kubernetes.io/part-of", "a8s-platform"
+            );
+
+            StatefulSet promSts = new StatefulSetBuilder()
+                    .withNewMetadata().withName("prometheus-server").withNamespace("a8s-system").withLabels(promLabels).endMetadata()
+                    .withNewSpec()
+                    .withServiceName("prometheus-server")
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(promLabels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(promLabels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("a8s-prometheus")
+                    .withNewSecurityContext().withFsGroup(65534L).endSecurityContext()
+                    .addNewContainer()
+                    .withName("prometheus")
+                    .withImage("prom/prometheus:v2.51.2")
+                    .withArgs(
+                            "--config.file=/etc/prometheus/prometheus.yml",
+                            "--storage.tsdb.path=/prometheus",
+                            "--storage.tsdb.retention.time=6h",
+                            "--storage.tsdb.min-block-duration=2h",
+                            "--storage.tsdb.max-block-duration=2h",
+                            "--web.enable-lifecycle"
+                    )
+                    .addNewPort().withName("http").withContainerPort(9090).endPort()
+                    .addNewVolumeMount().withName("prometheus-config").withMountPath("/etc/prometheus").endVolumeMount()
+                    .addNewVolumeMount().withName("prometheus-data").withMountPath("/prometheus").endVolumeMount()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("100m"))
+                    .addToRequests("memory", new Quantity("256Mi"))
+                    .addToLimits("cpu", new Quantity("500m"))
+                    .addToLimits("memory", new Quantity("1Gi"))
+                    .endResources()
+                    .endContainer()
+                    .addNewContainer()
+                    .withName("thanos-sidecar")
+                    .withImage("quay.io/thanos/thanos:v0.37.2")
+                    .withArgs(
+                            "sidecar",
+                            "--tsdb.path=/prometheus",
+                            "--prometheus.url=http://127.0.0.1:9090",
+                            "--objstore.config-file=/etc/thanos/bucket.yml",
+                            "--grpc-address=0.0.0.0:10901",
+                            "--http-address=0.0.0.0:10902"
+                    )
+                    .addNewPort().withName("grpc").withContainerPort(10901).endPort()
+                    .addNewPort().withName("http").withContainerPort(10902).endPort()
+                    .addNewVolumeMount().withName("prometheus-data").withMountPath("/prometheus").endVolumeMount()
+                    .addNewVolumeMount().withName("thanos-objstore").withMountPath("/etc/thanos").withReadOnly(true).endVolumeMount()
+                    .withNewResources()
+                    .addToRequests("cpu", new Quantity("50m"))
+                    .addToRequests("memory", new Quantity("128Mi"))
+                    .addToLimits("cpu", new Quantity("250m"))
+                    .addToLimits("memory", new Quantity("512Mi"))
+                    .endResources()
+                    .endContainer()
+                    .addNewVolume()
+                    .withName("prometheus-config")
+                    .withNewConfigMap().withName("prometheus-config").endConfigMap()
+                    .endVolume()
+                    .addNewVolume()
+                    .withName("prometheus-data")
+                    .withNewEmptyDir().endEmptyDir()
+                    .endVolume()
+                    .addNewVolume()
+                    .withName("thanos-objstore")
+                    .withNewSecret().withSecretName("thanos-objectstore-config").endSecret()
+                    .endVolume()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().statefulSets().inNamespace("a8s-system").resource(promSts).serverSideApply();
+
+            Service promSvc = new ServiceBuilder()
+                    .withNewMetadata().withName("prometheus-server").withNamespace("a8s-system").withLabels(promLabels).endMetadata()
+                    .withNewSpec()
+                    .withSelector(promLabels)
+                    .addNewPort().withName("http").withPort(9090).withTargetPort(new IntOrString(9090)).endPort()
+                    .addNewPort().withName("grpc").withPort(10901).withTargetPort(new IntOrString(10901)).endPort()
+                    .addNewPort().withName("thanos-http").withPort(10902).withTargetPort(new IntOrString(10902)).endPort()
+                    .endSpec()
+                    .build();
+            client.services().inNamespace("a8s-system").resource(promSvc).serverSideApply();
+
+            log.info("Successfully deployed Prometheus + Thanos Sidecar in 'a8s-system' for cluster '{}'", cluster.getName());
+        } catch (Exception ex) {
+            log.warn("Failed deploying Prometheus + Thanos Sidecar: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * Deploys kube-state-metrics into a8s-system for cluster-wide workload state monitoring.
+     */
+    private void ensureKubeStateMetrics(KubernetesClient client) {
+        log.info("Ensuring kube-state-metrics is running in 'a8s-system'...");
+        try {
+            // ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata().withName("kube-state-metrics").withNamespace("a8s-system").endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("a8s-system").resource(sa).serverSideApply();
+
+            // ClusterRole
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata().withName("kube-state-metrics").endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("", "apps", "batch", "networking.k8s.io")
+                    .addToResources("pods", "nodes", "services", "endpoints", "namespaces", "persistentvolumeclaims", "deployments", "statefulsets", "daemonsets")
+                    .addToVerbs("get", "list", "watch")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).serverSideApply();
+
+            // ClusterRoleBinding
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata().withName("kube-state-metrics").endMetadata()
+                    .withNewRoleRef().withApiGroup("rbac.authorization.k8s.io").withKind("ClusterRole").withName("kube-state-metrics").endRoleRef()
+                    .addNewSubject().withKind("ServiceAccount").withName("kube-state-metrics").withNamespace("a8s-system").endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
+
+            // Deployment
+            Map<String, String> labels = Map.of("app.kubernetes.io/name", "kube-state-metrics", "app.kubernetes.io/part-of", "a8s-platform");
+            Deployment dep = new DeploymentBuilder()
+                    .withNewMetadata().withName("kube-state-metrics").withNamespace("a8s-system").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata().withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withServiceAccountName("kube-state-metrics")
+                    .addNewContainer()
+                    .withName("kube-state-metrics")
+                    .withImage("registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.10.0")
+                    .addNewPort().withName("http-metrics").withContainerPort(8080).endPort()
+                    .endContainer()
+                    .endSpec()
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+            client.apps().deployments().inNamespace("a8s-system").resource(dep).serverSideApply();
+
+            // Service
+            Service svc = new ServiceBuilder()
+                    .withNewMetadata().withName("kube-state-metrics").withNamespace("a8s-system").withLabels(labels).endMetadata()
+                    .withNewSpec()
+                    .withSelector(labels)
+                    .addNewPort().withName("http-metrics").withPort(8080).withNewTargetPort(8080).endPort()
+                    .endSpec()
+                    .build();
+            client.services().inNamespace("a8s-system").resource(svc).serverSideApply();
+
+            log.info("Successfully provisioned kube-state-metrics into 'a8s-system'");
+        } catch (Exception ex) {
+            log.warn("Failed provisioning kube-state-metrics: {}", ex.getMessage());
+        }
     }
 
     private void inspectStorage(KubernetesClient client, List<ComponentInspectionResult> results) {
@@ -486,13 +2366,16 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
         }
     }
 
-    private void inspectOperator(KubernetesClient client, String componentName, String crdName, String expectedVersion, List<ComponentInspectionResult> results) {
+    private void inspectOperator(KubernetesClient client, String componentName, String crdName, String namespace, String deploymentName, String expectedVersion, List<ComponentInspectionResult> results) {
         try {
             var crd = client.apiextensions().v1().customResourceDefinitions().withName(crdName).get();
-            if (crd == null) {
-                results.add(new ComponentInspectionResult(componentName, ComponentState.MISSING, "None", expectedVersion, "Operator CRD '" + crdName + "' not present. Safe to install."));
+            var dep = client.apps().deployments().inNamespace(namespace).withName(deploymentName).get();
+            if (crd == null || dep == null) {
+                results.add(new ComponentInspectionResult(componentName, ComponentState.MISSING, "None", expectedVersion,
+                        "Operator '" + componentName + "' (CRD: " + (crd != null) + ", Deployment: " + (dep != null) + ") is missing or incomplete. Safe to install."));
             } else {
-                results.add(new ComponentInspectionResult(componentName, ComponentState.COMPATIBLE, expectedVersion, expectedVersion, "Operator CRD '" + crdName + "' is already present and compatible. Reusing."));
+                results.add(new ComponentInspectionResult(componentName, ComponentState.COMPATIBLE, expectedVersion, expectedVersion,
+                        "Operator '" + componentName + "' is already present and compatible. Reusing."));
             }
         } catch (Exception e) {
             results.add(new ComponentInspectionResult(componentName, ComponentState.MISSING, "None", expectedVersion, "Safe to install: " + e.getMessage()));
@@ -507,10 +2390,29 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     }
 
     private KubernetesClient getClient(ClusterAggregate cluster) {
+        // 1. Direct kubeconfig (Kubeconfig Import mode)
         String kubeconfig = cluster.getKubeconfigEncrypted();
         if (kubeconfig != null && !kubeconfig.isBlank()) {
             return new KubernetesClientBuilder().withConfig(Config.fromKubeconfig(kubeconfig)).build();
         }
+
+        // 2. Agent WebSocket proxy (BYOK / in-cluster agent mode — no port 6443 required)
+        if (cluster.getId() != null && agentProxyPort.isAgentConnected(cluster.getId())) {
+            log.info("Building agent-proxy KubernetesClient for cluster '{}' via WebSocket tunnel", cluster.getName());
+            Config config = new ConfigBuilder(Config.empty())
+                    .withMasterUrl("https://kubernetes.default.svc")
+                    .withTrustCerts(true)
+                    .withOauthToken("agent-proxy-" + cluster.getAgentToken())
+                    .withHttp2Disable(true)
+                    .build();
+            // Override the HTTP client to route via agent WebSocket proxy
+            return new KubernetesClientBuilder()
+                    .withConfig(config)
+                    .withHttpClientFactory(new AgentProxyHttpClientFactory(cluster.getId(), agentProxyPort))
+                    .build();
+        }
+
+        // 3. Fallback: local in-cluster (for dev/test only)
         return new KubernetesClientBuilder().build();
     }
 
@@ -548,5 +2450,161 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    @Override
+    public LonghornPortForwardInfo startLonghornPortForward(ClusterAggregate cluster) {
+        UUID clusterId = cluster.getId();
+        LonghornPortForwardInfo existing = activeLonghornInfos.get(clusterId);
+        if (existing != null && activeLonghornHandles.containsKey(clusterId)) {
+            return existing;
+        }
+
+        String ingressDomain = cluster.getDefaultIngressDomain();
+        String ingressUrl = (ingressDomain != null && !ingressDomain.isBlank())
+                ? "http://longhorn." + ingressDomain
+                : null;
+
+        int localPort = findAvailablePort();
+        String url = "http://localhost:" + localPort;
+        String kubectlCmd = "kubectl -n longhorn-system port-forward svc/longhorn-frontend " + localPort + ":80";
+
+        String kubeconfig = cluster.getKubeconfigEncrypted();
+        if (kubeconfig != null && !kubeconfig.isBlank()) {
+            KubernetesClient client = new KubernetesClientBuilder()
+                    .withConfig(Config.fromKubeconfig(kubeconfig))
+                    .build();
+            try {
+                LocalPortForward portForward = client.services()
+                        .inNamespace("longhorn-system")
+                        .withName("longhorn-frontend")
+                        .portForward(80, localPort);
+                AutoCloseable handle = () -> {
+                    try { portForward.close(); } catch (Exception ignored) {}
+                    try { client.close(); } catch (Exception ignored) {}
+                };
+                activeLonghornHandles.put(clusterId, handle);
+                LonghornPortForwardInfo info = new LonghornPortForwardInfo(
+                        clusterId, true, localPort, url, ingressUrl, kubectlCmd,
+                        "Port-forward active for Longhorn UI (kubeconfig tunnel)."
+                );
+                activeLonghornInfos.put(clusterId, info);
+                log.info("Started Longhorn port-forward for cluster '{}' at {}", cluster.getName(), url);
+                return info;
+            } catch (Exception ex) {
+                try { client.close(); } catch (Exception ignored) {}
+                throw new IllegalStateException("Failed to start Longhorn port-forward: " + ex.getMessage(), ex);
+            }
+        }
+
+        if (clusterId != null && agentProxyPort.isAgentConnected(clusterId)) {
+            try {
+                HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", localPort), 0);
+                server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+                server.createContext("/", exchange -> {
+                    try {
+                        String rawUri = exchange.getRequestURI().getRawPath();
+                        String query = exchange.getRequestURI().getRawQuery();
+                        String fullUri = (rawUri == null || rawUri.isEmpty() ? "/" : rawUri)
+                                + (query != null ? "?" + query : "");
+                        String k8sProxyPath = "/api/v1/namespaces/longhorn-system/services/http:longhorn-frontend:80/proxy" + fullUri;
+
+                        // WebSocket upgrade paths cannot be proxied through the HTTP tunnel.
+                        // Return a friendly 501 so the browser logs it rather than hanging.
+                        String upgradeHeader = exchange.getRequestHeaders().getFirst("Upgrade");
+                        if ("websocket".equalsIgnoreCase(upgradeHeader) || fullUri.contains("/v1/ws/")) {
+                            byte[] msg = ("WebSocket not supported through agent tunnel. " +
+                                    "Use: " + kubectlCmd).getBytes(StandardCharsets.UTF_8);
+                            exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                            exchange.sendResponseHeaders(501, msg.length);
+                            try (OutputStream os = exchange.getResponseBody()) { os.write(msg); }
+                            return;
+                        }
+
+                        String reqBody = null;
+                        try (InputStream is = exchange.getRequestBody()) {
+                            byte[] bytes = is.readAllBytes();
+                            if (bytes.length > 0) {
+                                reqBody = new String(bytes, StandardCharsets.UTF_8);
+                            }
+                        }
+                        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+                        AgentProxyPort.K8sApiResponse resp = agentProxyPort.sendApiRequest(
+                                clusterId, exchange.getRequestMethod(), k8sProxyPath, reqBody, contentType
+                        );
+
+                        byte[] respBytes = resp.body() != null
+                                ? resp.body().getBytes(StandardCharsets.UTF_8)
+                                : new byte[0];
+                        exchange.getResponseHeaders().set("Content-Type", guessContentType(rawUri));
+                        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                        exchange.sendResponseHeaders(resp.statusCode() > 0 ? resp.statusCode() : 200,
+                                respBytes.length == 0 ? -1 : respBytes.length);
+                        if (respBytes.length > 0) {
+                            try (OutputStream os = exchange.getResponseBody()) {
+                                os.write(respBytes);
+                            }
+                        }
+                    } catch (Exception ex) {
+                        byte[] err = ("Longhorn proxy error: " + ex.getMessage()).getBytes(StandardCharsets.UTF_8);
+                        try {
+                            exchange.sendResponseHeaders(502, err.length);
+                            try (OutputStream os = exchange.getResponseBody()) { os.write(err); }
+                        } catch (Exception ignored) {}
+                    } finally {
+                        exchange.close();
+                    }
+                });
+                server.start();
+                AutoCloseable handle = () -> server.stop(0);
+                activeLonghornHandles.put(clusterId, handle);
+                LonghornPortForwardInfo info = new LonghornPortForwardInfo(
+                        clusterId, true, localPort, url, ingressUrl, kubectlCmd,
+                        "⚠️ Agent tunnel proxy started at " + url + " — static pages load but live Longhorn WebSocket streams require: " + kubectlCmd
+                );
+                activeLonghornInfos.put(clusterId, info);
+                log.info("Started Longhorn agent HTTP proxy for cluster '{}' at {}", cluster.getName(), url);
+                return info;
+            } catch (Exception ex) {
+                throw new IllegalStateException("Failed to start Longhorn agent proxy: " + ex.getMessage(), ex);
+            }
+        }
+
+        throw new IllegalStateException("Cluster is neither connected via kubeconfig nor via an active agent.");
+    }
+
+    @Override
+    public void stopLonghornPortForward(UUID clusterId) {
+        if (clusterId == null) return;
+        activeLonghornInfos.remove(clusterId);
+        AutoCloseable handle = activeLonghornHandles.remove(clusterId);
+        if (handle != null) {
+            try {
+                handle.close();
+                log.info("Stopped Longhorn port-forward for cluster {}", clusterId);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private int findAvailablePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            socket.setReuseAddress(true);
+            return socket.getLocalPort();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Could not allocate local port for port-forward", ex);
+        }
+    }
+
+    private String guessContentType(String path) {
+        if (path == null || path.equals("/") || path.endsWith(".html")) return "text/html; charset=utf-8";
+        if (path.endsWith(".js")) return "application/javascript; charset=utf-8";
+        if (path.endsWith(".css")) return "text/css; charset=utf-8";
+        if (path.endsWith(".json")) return "application/json; charset=utf-8";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".ico")) return "image/x-icon";
+        if (path.endsWith(".woff2")) return "font/woff2";
+        if (path.endsWith(".woff")) return "font/woff";
+        return "application/octet-stream";
     }
 }

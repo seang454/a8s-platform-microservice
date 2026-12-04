@@ -3,13 +3,19 @@ package co.istad.front_bff.controller;
 import co.istad.front_bff.dto.AuthenticationResponse;
 import co.istad.front_bff.dto.ProfileResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.annotation.RegisteredOAuth2AuthorizedClient;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
+
+import java.util.Map;
 
 @Slf4j
 @RestController
@@ -47,5 +53,21 @@ public class AuthenticationController {
     @GetMapping("/profile")
     public Mono<ProfileResponse> profile(@AuthenticationPrincipal OidcUser principal) {
         return me(principal);
+    }
+
+    @GetMapping("/token")
+    public Mono<ResponseEntity<Map<String, String>>> token(
+            @AuthenticationPrincipal OidcUser principal,
+            @RegisteredOAuth2AuthorizedClient("itp-frontbff") OAuth2AuthorizedClient authorizedClient
+    ) {
+        if (principal == null || authorizedClient == null || authorizedClient.getAccessToken() == null) {
+            return Mono.just(ResponseEntity.status(HttpStatus.UNAUTHORIZED).build());
+        }
+        String uuid = principal.getAttribute("uuid");
+        String userId = uuid != null && !uuid.isBlank() ? uuid : principal.getName();
+        return Mono.just(ResponseEntity.ok(Map.of(
+                "accessToken", authorizedClient.getAccessToken().getTokenValue(),
+                "userId", userId
+        )));
     }
 }

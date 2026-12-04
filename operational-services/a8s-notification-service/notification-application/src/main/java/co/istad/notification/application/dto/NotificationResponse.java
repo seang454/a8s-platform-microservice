@@ -14,6 +14,7 @@ public record NotificationResponse(
         String body,
         NotificationTone tone,
         NotificationType type,
+        String data,
         boolean isRead,
         Instant createdAt,
         Instant readAt
@@ -26,6 +27,7 @@ public record NotificationResponse(
                 a.getBody(),
                 a.getTone(),
                 a.getType(),
+                a.getDataJson(),
                 a.isRead(),
                 a.getCreatedAt(),
                 a.getReadAt()

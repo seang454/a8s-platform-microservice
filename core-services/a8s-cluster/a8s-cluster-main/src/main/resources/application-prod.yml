@@ -3,4 +3,6 @@ a8s:
   agent:
     public-base-url: ${A8S_PUBLIC_BASE_URL:https://api.seang.shop}
     ws-url: ${A8S_AGENT_WS_URL:wss://api.seang.shop/api/v1/agent/connect}
+    grpc-target: ${A8S_AGENT_GRPC_TARGET:agent-grpc.seang.shop:443}
+    grpc-tls: ${A8S_AGENT_GRPC_TLS:true}
     image: ${A8S_AGENT_IMAGE:seang454/a8s-agent:1.0.0}

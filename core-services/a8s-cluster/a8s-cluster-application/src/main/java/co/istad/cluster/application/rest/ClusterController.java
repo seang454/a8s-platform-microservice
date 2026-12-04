@@ -11,12 +11,15 @@ import co.istad.cluster.application.dto.CreateAgentClusterRequest;
 import co.istad.cluster.application.dto.CreateClusterRequest;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
+import co.istad.cluster.service.dto.LonghornPortForwardInfo;
 import co.istad.cluster.service.port.input.CreateClusterUseCase;
 import co.istad.cluster.service.port.input.DeleteClusterUseCase;
 import co.istad.cluster.service.port.input.GetClusterUseCase;
 import co.istad.cluster.service.port.input.RebootstrapClusterUseCase;
+import co.istad.cluster.service.port.output.ClusterBootstrapPort;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -39,6 +42,9 @@ public class ClusterController {
     private final AgentSessionRegistry agentSessionRegistry;
     private final AgentWebSocketHandler agentWebSocketHandler;
 
+    @Autowired(required = false)
+    private ClusterBootstrapPort clusterBootstrapPort;
+
     @GetMapping
     public ResponseEntity<List<ClusterResponse>> getAllClusters() {
         List<ClusterResponse> responses = getClusterUseCase.getAllClusters()
@@ -57,7 +63,8 @@ public class ClusterController {
                 request.environment(),
                 request.apiServerEndpoint(),
                 request.kubeconfigEncrypted(),
-                request.defaultIngressDomain()
+                request.defaultIngressDomain(),
+                request.storageProvider()
         );
         ClusterAggregate aggregate = createClusterUseCase.createCluster(command);
         return ResponseEntity.status(HttpStatus.CREATED).body(ClusterResponse.from(aggregate));
@@ -70,7 +77,8 @@ public class ClusterController {
                 request.name(),
                 request.provider(),
                 request.environment(),
-                request.defaultIngressDomain()
+                request.defaultIngressDomain(),
+                request.storageProvider()
         );
         ClusterAggregate aggregate = createClusterUseCase.createAgentCluster(command);
         String baseUrl = agentProperties.getPublicBaseUrl().replaceAll("/+$", "");
@@ -85,6 +93,7 @@ public class ClusterController {
                 aggregate.getStatus() != null ? aggregate.getStatus().name() : null,
                 aggregate.getEnvironment() != null ? aggregate.getEnvironment().name() : null,
                 aggregate.getDefaultIngressDomain(),
+                aggregate.getStorageProvider() != null ? aggregate.getStorageProvider().name() : null,
                 aggregate.getConnectionMode(),
                 aggregate.getAgentToken(),
                 installCommand,
@@ -99,7 +108,9 @@ public class ClusterController {
                     String yaml = AgentManifestRenderer.render(
                             cluster,
                             agentProperties.getWsUrl(),
-                            agentProperties.getImage()
+                            agentProperties.getImage(),
+                            agentProperties.getGrpcTarget(),
+                            agentProperties.isGrpcTls()
                     );
                     return ResponseEntity.ok()
                             .contentType(MediaType.parseMediaType("text/yaml"))
@@ -180,5 +191,27 @@ public class ClusterController {
                 .map(ClusterResponse::from)
                 .collect(Collectors.toList());
         return ResponseEntity.ok(responses);
+    }
+
+    @PostMapping("/{id}/longhorn-port-forward")
+    public ResponseEntity<?> startLonghornPortForward(@PathVariable UUID id) {
+        if (clusterBootstrapPort == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
+        }
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> {
+                    LonghornPortForwardInfo info = clusterBootstrapPort.startLonghornPortForward(cluster);
+                    return ResponseEntity.ok((Object) info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @DeleteMapping("/{id}/longhorn-port-forward")
+    public ResponseEntity<Void> stopLonghornPortForward(@PathVariable UUID id) {
+        if (clusterBootstrapPort != null) {
+            clusterBootstrapPort.stopLonghornPortForward(id);
+        }
+        return ResponseEntity.noContent().build();
     }
 }

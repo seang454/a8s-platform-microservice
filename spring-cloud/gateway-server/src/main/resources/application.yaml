@@ -2,6 +2,8 @@ server:
   port: 9999
 
 spring:
+  main:
+    allow-bean-definition-overriding: true
   application:
     name: gateway-server
 
@@ -11,7 +13,7 @@ spring:
   # Redis Configuration for Reactive Caching & Rate Limiting
   data:
     redis:
-      host: ${SPRING_DATA_REDIS_HOST:100.105.135.56}
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:qwer}
 
@@ -57,6 +59,8 @@ spring:
               type: ELASTIC
               max-idle-time: 2500ms
               max-life-time: 10000ms
+            websocket:
+              max-frame-payload-length: 10485760
 
           routes:
             # =========================================================================
@@ -211,6 +215,12 @@ spring:
               predicates:
                 - Path=/api/v1/audit-logs/**, /api/v1/audit/**
 
+            # a8s-notification-service WebSocket (Port 20272)
+            - id: a8s-notification-ws-route
+              uri: lb:ws://notification-service
+              predicates:
+                - Path=/ws/notifications, /ws/notifications/**
+
             # a8s-notification-service (Port 20272)
             - id: a8s-notification-route
               uri: lb://notification-service
@@ -248,7 +258,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 # ==============================================================================
 # EUREKA DISCOVERY CLIENT
@@ -264,6 +274,10 @@ eureka:
 # RESILIENCE4J CIRCUIT BREAKER SETTINGS
 # ==============================================================================
 resilience4j:
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 15s
   circuitbreaker:
     configs:
       default:

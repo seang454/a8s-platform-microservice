@@ -3,6 +3,7 @@ package co.istad.cluster.service.port.input;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.domain.enums.ClusterEnvironment;
 import co.istad.cluster.domain.enums.ClusterProvider;
+import co.istad.cluster.domain.enums.StorageProvider;
 
 import java.util.UUID;
 
@@ -17,7 +18,8 @@ public interface CreateClusterUseCase {
             ClusterEnvironment environment,
             String apiServerEndpoint,
             String kubeconfigEncrypted,
-            String defaultIngressDomain
+            String defaultIngressDomain,
+            StorageProvider storageProvider
     ) {}
 
     record CreateAgentClusterCommand(
@@ -25,6 +27,7 @@ public interface CreateClusterUseCase {
             String name,
             ClusterProvider provider,
             ClusterEnvironment environment,
-            String defaultIngressDomain
+            String defaultIngressDomain,
+            StorageProvider storageProvider
     ) {}
 }

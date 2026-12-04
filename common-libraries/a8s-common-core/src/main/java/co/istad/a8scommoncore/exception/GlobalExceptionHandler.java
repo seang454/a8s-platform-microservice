@@ -8,6 +8,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -55,6 +56,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpectedException(Exception ex, WebRequest request) {
+        if (ex instanceof ErrorResponse errorResponse
+                && errorResponse.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+            return buildResponse(HttpStatus.NOT_FOUND, ex.getMessage(), request);
+        }
         String traceId = getOrCreateTraceId(request);
         log.error("Unhandled error [traceId={}]: {}", traceId, ex.getMessage(), ex);
         return buildResponse(

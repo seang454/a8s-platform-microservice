@@ -193,9 +193,12 @@ public class SecurityInit {
                 .redirectUris(uris -> {
                     uris.add("http://localhost:9990/login/oauth2/code/itp-frontbff");
                     uris.add("http://localhost:9990");
+                    uris.add("https://app.seang.shop/login/oauth2/code/itp-frontbff");
+                    uris.add("https://app.seang.shop");
                 })
                 .postLogoutRedirectUris(uris -> {
                     uris.add("http://localhost:9990");
+                    uris.add("https://app.seang.shop");
                 })
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)//TODO: grant_type:client_credentials, client_id & client_secret, redirect_uri

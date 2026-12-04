@@ -14,7 +14,7 @@ spring:
 
   datasource:
     driver-class-name: org.postgresql.Driver
-    url: jdbc:postgresql://${DB_HOST:100.105.135.56}:${DB_PORT:16851}/db_a8s_dbaas_command
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:16851}/db_a8s_dbaas_command
     username: itpusr
     password: itp@168
     hikari:
@@ -36,14 +36,14 @@ spring:
     import: optional:configserver:http://localhost:8888
 
   kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
     properties:
       security.protocol: PLAINTEXT
   cloud:
     stream:
       kafka:
         binder:
-          brokers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
           auto-create-topics: false
           auto-add-partitions: false
 
@@ -51,7 +51,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9090
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 axon:
   axonserver:
@@ -61,7 +61,7 @@ axon:
     events: jackson
     messages: jackson
   kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
     default-topic: Axon.DbaasCQRS.Events
     client-id: kafka-axon-dbaas-command
     message-converter-mode: default

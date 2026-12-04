@@ -3,8 +3,10 @@ package co.istad.cluster.application.agent;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.domain.enums.ClusterStatus;
 import co.istad.cluster.service.ClusterApplicationServiceImpl;
+import co.istad.cluster.service.dto.ClusterCompatibilityReport;
+import co.istad.cluster.service.dto.ClusterPreflightReport;
 import co.istad.cluster.service.port.input.GetClusterUseCase;
-import co.istad.cluster.service.port.output.ClusterAgentPort;
+import co.istad.cluster.service.port.output.ClusterBootstrapPort;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -25,12 +27,13 @@ import java.util.UUID;
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class AgentWebSocketHandler extends TextWebSocketHandler implements ClusterAgentPort {
+public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     private static final String ATTR_CLUSTER_ID = "clusterId";
 
     private final GetClusterUseCase getClusterUseCase;
     private final ClusterApplicationServiceImpl clusterApplicationService;
+    private final ClusterBootstrapPort clusterBootstrapPort;
     private final AgentSessionRegistry sessionRegistry;
     private final ObjectMapper objectMapper;
 
@@ -92,6 +95,18 @@ public class AgentWebSocketHandler extends TextWebSocketHandler implements Clust
             case "PING" -> {
                 sessionRegistry.sendMessage(clusterId, Map.of("type", "PONG"));
             }
+            case "K8S_API_RESPONSE" -> {
+                String requestId = String.valueOf(msg.getOrDefault("requestId", ""));
+                int statusCode = Integer.parseInt(String.valueOf(msg.getOrDefault("statusCode", "500")));
+                String body = String.valueOf(msg.getOrDefault("body", "{}"));
+                sessionRegistry.resolveApiResponse(requestId, statusCode, body);
+            }
+            case "HELM_COMMAND_RESULT" -> {
+                String requestId = String.valueOf(msg.getOrDefault("requestId", ""));
+                boolean success = Boolean.parseBoolean(String.valueOf(msg.getOrDefault("success", "false")));
+                String output = String.valueOf(msg.getOrDefault("output", ""));
+                sessionRegistry.resolveHelmCommandResult(requestId, success, output);
+            }
             default -> log.debug("Unhandled agent message type '{}' from cluster {}", type, clusterId);
         }
     }
@@ -106,18 +121,6 @@ public class AgentWebSocketHandler extends TextWebSocketHandler implements Clust
         }
     }
 
-    @Override
-    public boolean dispatchTeardown(UUID clusterId) {
-        if (!sessionRegistry.isConnected(clusterId)) {
-            return false;
-        }
-        sessionRegistry.appendLog(clusterId, "Dispatching teardown command to remove bootstrapped resources...");
-        return sessionRegistry.sendMessage(clusterId, Map.of(
-                "type", "TEARDOWN_COMMAND",
-                "clusterId", clusterId.toString()
-        ));
-    }
-
     public boolean triggerBootstrap(UUID clusterId) {
         if (!sessionRegistry.isConnected(clusterId)) {
             return false;
@@ -129,19 +132,49 @@ public class AgentWebSocketHandler extends TextWebSocketHandler implements Clust
     }
 
     private void triggerBootstrap(ClusterAggregate cluster) {
-        clusterApplicationService.markAgentClusterBootstrapping(cluster.getId(), cluster.getApiServerEndpoint());
-        sessionRegistry.appendLog(cluster.getId(), "Dispatching automated bootstrap pipeline to a8s-agent...");
+        UUID clusterId = cluster.getId();
+        clusterApplicationService.markAgentClusterBootstrapping(clusterId, cluster.getApiServerEndpoint());
+        sessionRegistry.appendLog(clusterId, "Starting full Fabric8 bootstrap pipeline over agent WebSocket proxy...");
 
-        Map<String, Object> cmd = new LinkedHashMap<>();
-        cmd.put("type", "BOOTSTRAP_COMMAND");
-        cmd.put("clusterId", cluster.getId().toString());
-        cmd.put("clusterName", cluster.getName());
-        cmd.put("workspaceId", cluster.getWorkspaceId() != null ? cluster.getWorkspaceId().toString() : "");
-        cmd.put("environment", cluster.getEnvironment() != null ? cluster.getEnvironment().name() : "PRODUCTION");
-        cmd.put("provider", cluster.getProvider() != null ? cluster.getProvider().name() : "BYOK");
-        cmd.put("defaultIngressDomain", cluster.getDefaultIngressDomain() != null ? cluster.getDefaultIngressDomain() : "seang.shop");
+        Thread.startVirtualThread(() -> {
+            try {
+                sessionRegistry.appendLog(clusterId, "[1/3] Running preflight sizing analysis...");
+                ClusterPreflightReport preflight = clusterBootstrapPort.runPreflightSizing(cluster);
+                sessionRegistry.appendLog(clusterId, "Preflight: " + preflight.summary());
 
-        sessionRegistry.sendMessage(cluster.getId(), cmd);
+                sessionRegistry.appendLog(clusterId, "[2/3] Inspecting cluster compatibility...");
+                ClusterCompatibilityReport compat = clusterBootstrapPort.inspectCompatibility(cluster);
+                if (compat.components() != null) {
+                    compat.components().forEach(c ->
+                            sessionRegistry.appendLog(clusterId, "  - " + c.componentName() + ": " + c.state() + " (" + c.message() + ")")
+                    );
+                }
+
+                if (!compat.canProceed()) {
+                    sessionRegistry.appendLog(clusterId, "FAILED: " + compat.recommendation());
+                    clusterApplicationService.completeAgentBootstrap(clusterId, false);
+                    return;
+                }
+
+                sessionRegistry.appendLog(clusterId, "[3/3] Executing idempotent bootstrap (namespaces, identity, storage, telemetry shippers)...");
+                boolean success = clusterBootstrapPort.executeIdempotentBootstrap(cluster, compat);
+                sessionRegistry.appendLog(
+                        clusterId,
+                        success
+                                ? "SUCCESS: Full cluster bootstrap completed and ready."
+                                : "FAILED: Bootstrap encountered errors. Check a8s-cluster logs."
+                );
+                if (success && cluster.getStorageProvider() == co.istad.cluster.domain.enums.StorageProvider.LONGHORN
+                        && cluster.getDefaultIngressDomain() != null && !cluster.getDefaultIngressDomain().isBlank()) {
+                    sessionRegistry.appendLog(clusterId, "Longhorn UI URL: http://longhorn." + cluster.getDefaultIngressDomain());
+                }
+                clusterApplicationService.completeAgentBootstrap(clusterId, success);
+            } catch (Exception ex) {
+                log.error("Full agent-proxy bootstrap failed for cluster {}: {}", clusterId, ex.getMessage(), ex);
+                sessionRegistry.appendLog(clusterId, "FAILED: " + ex.getMessage());
+                clusterApplicationService.completeAgentBootstrap(clusterId, false);
+            }
+        });
     }
 
     private String extractToken(WebSocketSession session) {

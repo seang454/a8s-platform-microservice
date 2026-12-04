@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Configuration;
 @ConfigurationProperties(prefix = "argocd")
 public class ArgoCdProperties {
     private boolean enabled = true;
-    private String serverUrl = "https://argocd.seang.shop";
+    private String serverUrl = "https://argocd-pro.seang.shop";
     private String token;
     private String username;
     private String password;

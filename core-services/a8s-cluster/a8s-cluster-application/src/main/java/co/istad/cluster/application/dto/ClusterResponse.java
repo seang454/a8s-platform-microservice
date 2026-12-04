@@ -12,7 +12,8 @@ public record ClusterResponse(
         String status,
         String environment,
         String apiServerEndpoint,
-        String defaultIngressDomain
+        String defaultIngressDomain,
+        String storageProvider
 ) {
     public static ClusterResponse from(ClusterAggregate aggregate) {
         if (aggregate == null) return null;
@@ -24,7 +25,8 @@ public record ClusterResponse(
                 aggregate.getStatus() != null ? aggregate.getStatus().name() : null,
                 aggregate.getEnvironment() != null ? aggregate.getEnvironment().name() : null,
                 aggregate.getApiServerEndpoint(),
-                aggregate.getDefaultIngressDomain()
+                aggregate.getDefaultIngressDomain(),
+                aggregate.getStorageProvider() != null ? aggregate.getStorageProvider().name() : null
         );
     }
 }

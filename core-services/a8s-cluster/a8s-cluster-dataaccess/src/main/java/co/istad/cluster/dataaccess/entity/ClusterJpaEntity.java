@@ -42,6 +42,9 @@ public class ClusterJpaEntity {
     @Column(name = "default_ingress_domain", length = 255)
     private String defaultIngressDomain;
 
+    @Column(name = "storage_provider", length = 50)
+    private String storageProvider;
+
     @Column(name = "connection_mode", length = 30)
     private String connectionMode;
 

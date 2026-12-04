@@ -13,7 +13,7 @@ spring:
   # High-Volume Append-Only Audit Store (MongoDB)
   data:
     mongodb:
-      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:100.105.135.56}:${MONGO_PORT:27017}/a8s_audit_db?authSource=admin
+      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:localhost}:${MONGO_PORT:27017}/a8s_audit_db?authSource=admin
       auto-index-creation: true
 
   # Stream Kafka Ingestion for all platform audit events
@@ -21,7 +21,7 @@ spring:
     stream:
       kafka:
         binder:
-          brokers: ${KAFKA_BOOTSTRAP_SERVERS:100.105.135.56:29092,100.105.135.56:29094,100.105.135.56:29096}
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
 
   config:
     import: optional:configserver:http://localhost:8888
@@ -30,7 +30,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9090
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 eureka:
   instance:

@@ -3,10 +3,17 @@ package co.istad.cluster.service.port.output;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.ClusterPreflightReport;
+import co.istad.cluster.service.dto.LonghornPortForwardInfo;
+
+import java.util.UUID;
 
 public interface ClusterBootstrapPort {
     ClusterPreflightReport runPreflightSizing(ClusterAggregate cluster);
     ClusterCompatibilityReport inspectCompatibility(ClusterAggregate cluster);
     boolean executeIdempotentBootstrap(ClusterAggregate cluster, ClusterCompatibilityReport report);
     default void teardownBootstrappedResources(ClusterAggregate cluster) {}
+    default LonghornPortForwardInfo startLonghornPortForward(ClusterAggregate cluster) {
+        throw new UnsupportedOperationException("Longhorn port-forward not supported");
+    }
+    default void stopLonghornPortForward(UUID clusterId) {}
 }

@@ -13,7 +13,7 @@ spring:
   # Metric Snapshot Cache (Redis)
   data:
     redis:
-      host: 100.105.135.56
+      host: localhost
       port: 6379
       password: ${REDIS_PASSWORD:qwer}
 
@@ -24,7 +24,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9090
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 eureka:
   instance:

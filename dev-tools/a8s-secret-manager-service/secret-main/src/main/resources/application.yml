@@ -14,7 +14,7 @@ spring:
 
   datasource:
     driver-class-name: org.postgresql.Driver
-    url: jdbc:postgresql://${DB_HOST:100.105.135.56}:${DB_PORT:16851}/db_a8s_secret
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:16851}/db_a8s_secret
     username: itpusr
     password: itp@168
 
@@ -30,7 +30,7 @@ spring:
 
   cloud:
     vault:
-      uri: ${VAULT_URI:http://100.105.135.56:8200}
+      uri: ${VAULT_URI:http://localhost:8200}
       token: ${VAULT_TOKEN:myroot}
       connection-timeout: 5000
       read-timeout: 15000
@@ -42,7 +42,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9090
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 eureka:
   instance:

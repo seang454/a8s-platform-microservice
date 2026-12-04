@@ -6,7 +6,9 @@ import co.istad.notification.service.port.input.GetNotificationUseCase;
 import co.istad.notification.service.port.input.MarkNotificationReadUseCase;
 import co.istad.notification.service.port.input.SendNotificationUseCase;
 import co.istad.notification.service.port.output.NotificationRepositoryPort;
+import co.istad.notification.service.port.output.NotificationWebSocketPort;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +22,7 @@ import java.util.UUID;
 public class NotificationApplicationServiceImpl implements SendNotificationUseCase, GetNotificationUseCase, MarkNotificationReadUseCase {
 
     private final NotificationRepositoryPort repositoryPort;
+    private final ObjectProvider<NotificationWebSocketPort> webSocketPortProvider;
 
     @Override
     public NotificationAggregate sendNotification(SendNotificationCommand command) {
@@ -36,7 +39,12 @@ public class NotificationApplicationServiceImpl implements SendNotificationUseCa
                 command.type(),
                 command.dataJson()
         );
-        return repositoryPort.save(notification);
+        NotificationAggregate saved = repositoryPort.save(notification);
+        NotificationWebSocketPort wsPort = webSocketPortProvider.getIfAvailable();
+        if (wsPort != null && command.recipientUserUuid() != null) {
+            wsPort.pushToUser(command.recipientUserUuid(), saved);
+        }
+        return saved;
     }
 
     @Override

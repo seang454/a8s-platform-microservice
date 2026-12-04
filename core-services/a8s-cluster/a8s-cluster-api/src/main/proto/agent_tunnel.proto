@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package co.istad.cluster.grpc;
+
+option java_multiple_files = true;
+option java_package = "co.istad.cluster.grpc";
+option java_outer_classname = "AgentTunnelProto";
+
+service AgentTunnelService {
+  // Persistent bidirectional stream opened outbound by a8s-agent to a8s-cluster
+  rpc Connect(stream AgentMessage) returns (stream ServerMessage);
+}
+
+message AgentMessage {
+  oneof payload {
+    AgentHello hello = 1;
+    Ping ping = 2;
+    K8sApiResponse k8s_api_response = 3;
+    HelmCommandResult helm_command_result = 4;
+    BootstrapLog bootstrap_log = 5;
+    BootstrapResult bootstrap_result = 6;
+    TeardownResult teardown_result = 7;
+  }
+}
+
+message ServerMessage {
+  oneof payload {
+    Pong pong = 1;
+    K8sApiRequest k8s_api_request = 2;
+    HelmCommand helm_command = 3;
+    BootstrapCommand bootstrap_command = 4;
+    TeardownCommand teardown_command = 5;
+  }
+}
+
+message AgentHello {
+  string token = 1;
+  string k8s_version = 2;
+  string api_server_endpoint = 3;
+  bool proxy_enabled = 4;
+}
+
+message Ping {}
+message Pong {}
+
+message K8sApiRequest {
+  string request_id = 1;
+  string method = 2;
+  string path = 3;
+  string body = 4;
+  string content_type = 5;
+}
+
+message K8sApiResponse {
+  string request_id = 1;
+  int32 status_code = 2;
+  string body = 3;
+}
+
+message HelmCommand {
+  string request_id = 1;
+  string action = 2; // INSTALL or UNINSTALL
+  string release_name = 3;
+  string namespace = 4;
+  string repo_name = 5;
+  string repo_url = 6;
+  string chart = 7;
+  string version = 8;
+  string timeout = 9;
+}
+
+message HelmCommandResult {
+  string request_id = 1;
+  bool success = 2;
+  string output = 3;
+}
+
+message BootstrapCommand {
+  string cluster_id = 1;
+  string cluster_name = 2;
+  string workspace_id = 3;
+  string environment = 4;
+  string provider = 5;
+  string default_ingress_domain = 6;
+  string storage_provider = 7;
+}
+
+message BootstrapLog {
+  string message = 1;
+}
+
+message BootstrapResult {
+  bool success = 1;
+  string message = 2;
+}
+
+message TeardownCommand {
+  string cluster_id = 1;
+}
+
+message TeardownResult {
+  bool success = 1;
+}

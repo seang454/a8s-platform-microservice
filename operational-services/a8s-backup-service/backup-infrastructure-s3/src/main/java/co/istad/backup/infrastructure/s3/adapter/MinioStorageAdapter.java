@@ -16,7 +16,7 @@ public class MinioStorageAdapter implements StoragePort {
     private final MinioClient minioClient;
 
     public MinioStorageAdapter(
-            @Value("${a8s.minio.endpoint:http://100.105.135.56:9000}") String endpoint,
+            @Value("${a8s.minio.endpoint:http://localhost:9000}") String endpoint,
             @Value("${a8s.minio.access-key:minioadmin}") String accessKey,
             @Value("${a8s.minio.secret-key:minioadmin}") String secretKey
     ) {

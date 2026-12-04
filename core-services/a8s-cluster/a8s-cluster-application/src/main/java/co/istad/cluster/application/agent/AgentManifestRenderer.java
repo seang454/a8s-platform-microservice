@@ -10,10 +10,15 @@ public final class AgentManifestRenderer {
     private AgentManifestRenderer() {}
 
     public static String render(ClusterAggregate cluster, String wsUrl, String agentImage) {
+        return render(cluster, wsUrl, agentImage, "", false);
+    }
+
+    public static String render(ClusterAggregate cluster, String wsUrl, String agentImage, String grpcTarget, boolean grpcTls) {
         String clusterId = cluster.getId().toString();
         String clusterName = cluster.getName();
         String token = cluster.getAgentToken();
         String ingressDomain = cluster.getDefaultIngressDomain() != null ? cluster.getDefaultIngressDomain() : "seang.shop";
+        String safeGrpcTarget = grpcTarget != null ? grpcTarget : "";
 
         return """
                 apiVersion: v1
@@ -74,9 +79,13 @@ public final class AgentManifestRenderer {
                       containers:
                         - name: a8s-agent
                           image: %s
-                          imagePullPolicy: IfNotPresent
+                          imagePullPolicy: Always
                           env:
                             - name: A8S_WS_URL
+                              value: "%s"
+                            - name: A8S_GRPC_TARGET
+                              value: "%s"
+                            - name: A8S_GRPC_TLS
                               value: "%s"
                             - name: A8S_CLUSTER_ID
                               value: "%s"
@@ -94,8 +103,8 @@ public final class AgentManifestRenderer {
                               cpu: 50m
                               memory: 128Mi
                             limits:
-                              cpu: 300m
-                              memory: 384Mi
-                """.formatted(token, agentImage, wsUrl, clusterId, clusterName, ingressDomain);
+                              cpu: 500m
+                              memory: 512Mi
+                """.formatted(token, agentImage, wsUrl, safeGrpcTarget, String.valueOf(grpcTls), clusterId, clusterName, ingressDomain);
     }
 }

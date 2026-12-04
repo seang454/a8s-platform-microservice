@@ -49,7 +49,8 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
                 command.environment(),
                 command.apiServerEndpoint(),
                 command.kubeconfigEncrypted(),
-                command.defaultIngressDomain()
+                command.defaultIngressDomain(),
+                command.storageProvider()
         );
         ClusterAggregate saved = repositoryPort.save(cluster);
         if (eventPublisherPort != null) {
@@ -74,6 +75,7 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
                 command.provider(),
                 command.environment(),
                 command.defaultIngressDomain(),
+                command.storageProvider(),
                 agentToken
         );
 
@@ -146,22 +148,39 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
         ClusterAggregate cluster = repositoryPort.findById(clusterId)
                 .orElseThrow(() -> new IllegalArgumentException("Cluster not found with ID: " + clusterId));
 
-        log.info("Deleting cluster '{}' ({}) and cleaning up bootstrapped resources...", cluster.getName(), clusterId);
+        log.info("Deleting cluster '{}' ({}) from database and scheduling asynchronous teardown...", cluster.getName(), clusterId);
 
-        try {
-            if ("AGENT".equalsIgnoreCase(cluster.getConnectionMode()) && clusterAgentPort != null) {
-                boolean sent = clusterAgentPort.dispatchTeardown(clusterId);
-                log.info("Teardown command dispatched to agent for cluster {}: {}", clusterId, sent);
-            } else if (clusterBootstrapPort != null && cluster.getKubeconfigEncrypted() != null
-                    && !cluster.getKubeconfigEncrypted().isBlank()) {
-                clusterBootstrapPort.teardownBootstrappedResources(cluster);
-            }
-        } catch (Exception ex) {
-            log.warn("Best-effort teardown failed for cluster {}: {}. Proceeding with DB deletion.", clusterId, ex.getMessage());
-        }
-
+        // 1. Delete from database immediately and mark decommissioned so HTTP DELETE returns right away
         cluster.markDecommissioned();
         repositoryPort.deleteById(clusterId);
+
+        // 2. Perform ArgoCD unregister and resource teardown asynchronously in a background virtual thread
+        //    to avoid gateway response timeouts (HTTP 504 / CircuitBreaker fallback)
+        Thread.ofVirtual().name("cluster-teardown-" + clusterId).start(() -> {
+            try {
+                if (argoCdClusterRegistrationPort != null) {
+                    argoCdClusterRegistrationPort.unregisterClusterFromArgoCd(cluster);
+                }
+            } catch (Exception ex) {
+                log.warn("Best-effort ArgoCD unregister failed for cluster {}: {}", clusterId, ex.getMessage());
+            }
+
+            try {
+                if ("AGENT".equalsIgnoreCase(cluster.getConnectionMode())) {
+                    if (clusterBootstrapPort != null) {
+                        clusterBootstrapPort.teardownBootstrappedResources(cluster);
+                    } else if (clusterAgentPort != null) {
+                        boolean sent = clusterAgentPort.dispatchTeardown(clusterId);
+                        log.info("Teardown command dispatched to agent for cluster {}: {}", clusterId, sent);
+                    }
+                } else if (clusterBootstrapPort != null && cluster.getKubeconfigEncrypted() != null
+                        && !cluster.getKubeconfigEncrypted().isBlank()) {
+                    clusterBootstrapPort.teardownBootstrappedResources(cluster);
+                }
+            } catch (Exception ex) {
+                log.warn("Best-effort teardown failed for cluster {}: {}", clusterId, ex.getMessage());
+            }
+        });
     }
 
     private ClusterCompatibilityReport executeBootstrapPipeline(ClusterAggregate cluster) {

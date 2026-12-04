@@ -1,6 +1,7 @@
 dependencies {
     implementation project(':operational-services:a8s-notification-service:notification-domain:notification-application-service')
     implementation project(':operational-services:a8s-notification-service:notification-api')
+    implementation project(':common-libraries:a8s-common-security')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-websocket'

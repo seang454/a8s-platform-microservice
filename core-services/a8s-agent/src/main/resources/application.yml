@@ -10,6 +10,8 @@ spring:
 a8s:
   agent:
     ws-url: ${A8S_WS_URL:ws://localhost:9999/api/v1/agent/connect}
+    grpc-target: ${A8S_GRPC_TARGET:}
+    grpc-tls: ${A8S_GRPC_TLS:false}
     token: ${A8S_AGENT_TOKEN:}
     cluster-id: ${A8S_CLUSTER_ID:}
     cluster-name: ${A8S_CLUSTER_NAME:local-cluster}

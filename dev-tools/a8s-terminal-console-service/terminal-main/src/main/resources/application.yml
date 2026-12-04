@@ -13,7 +13,7 @@ spring:
   # Document Database (Session Audits & Terminal Logs)
   data:
     mongodb:
-      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:100.105.135.56}:${MONGO_PORT:27017}/a8s_terminal_db?authSource=admin
+      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:localhost}:${MONGO_PORT:27017}/a8s_terminal_db?authSource=admin
       auto-index-creation: true
 
   config:
@@ -23,7 +23,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: http://localhost:9090
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 eureka:
   instance:

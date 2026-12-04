@@ -1,6 +1,13 @@
 package co.istad.cluster.application.agent;
 
+import co.istad.cluster.grpc.HelmCommand;
+import co.istad.cluster.grpc.K8sApiRequest;
+import co.istad.cluster.grpc.ServerMessage;
+import co.istad.cluster.grpc.TeardownCommand;
+import co.istad.cluster.service.port.output.AgentProxyPort;
+import co.istad.cluster.service.port.output.ClusterAgentPort;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.grpc.stub.StreamObserver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -9,24 +16,30 @@ import org.springframework.web.socket.WebSocketSession;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class AgentSessionRegistry {
+public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
 
     private static final int MAX_LOG_LINES = 100;
+    private static final int PROXY_TIMEOUT_SECONDS = 120; // Increased: Longhorn assets are large
 
     private final ObjectMapper objectMapper;
     private final Map<UUID, WebSocketSession> activeSessions = new ConcurrentHashMap<>();
+    private final Map<UUID, StreamObserver<ServerMessage>> activeGrpcStreams = new ConcurrentHashMap<>();
     private final Map<UUID, List<String>> clusterLogs = new ConcurrentHashMap<>();
+
+    /** Pending K8S_API_REQUEST futures keyed by requestId */
+    private final Map<String, CompletableFuture<K8sApiResponse>> pendingRequests = new ConcurrentHashMap<>();
+    /** Pending HELM_COMMAND futures keyed by requestId */
+    private final Map<String, CompletableFuture<AgentProxyPort.HelmCommandResult>> pendingHelmCommands = new ConcurrentHashMap<>();
+    private final AtomicInteger requestCounter = new AtomicInteger(0);
+
+    public record K8sApiResponse(int statusCode, String body) {}
 
     public void registerSession(UUID clusterId, WebSocketSession session) {
         activeSessions.put(clusterId, session);
@@ -38,9 +51,44 @@ public class AgentSessionRegistry {
                 existing.getId().equals(session.getId()) ? null : existing);
     }
 
+    public void registerGrpcStream(UUID clusterId, StreamObserver<ServerMessage> observer) {
+        activeGrpcStreams.put(clusterId, observer);
+        appendLog(clusterId, "Agent connected from remote cluster via gRPC stream");
+    }
+
+    public void removeGrpcStream(UUID clusterId, StreamObserver<ServerMessage> observer) {
+        activeGrpcStreams.computeIfPresent(clusterId, (id, existing) ->
+                existing == observer ? null : existing);
+    }
+
+    @Override
+    public boolean isAgentConnected(UUID clusterId) {
+        return isConnected(clusterId);
+    }
+
     public boolean isConnected(UUID clusterId) {
+        if (activeGrpcStreams.containsKey(clusterId)) {
+            return true;
+        }
         WebSocketSession session = activeSessions.get(clusterId);
         return session != null && session.isOpen();
+    }
+
+    public boolean sendGrpcMessage(UUID clusterId, ServerMessage message) {
+        StreamObserver<ServerMessage> observer = activeGrpcStreams.get(clusterId);
+        if (observer == null) {
+            return false;
+        }
+        try {
+            synchronized (observer) {
+                observer.onNext(message);
+            }
+            return true;
+        } catch (Exception ex) {
+            log.warn("Failed to send gRPC message to cluster {}: {}", clusterId, ex.getMessage());
+            activeGrpcStreams.remove(clusterId, observer);
+            return false;
+        }
     }
 
     public void appendLog(UUID clusterId, String message) {
@@ -54,10 +102,23 @@ public class AgentSessionRegistry {
 
     public List<String> getLogs(UUID clusterId) {
         List<String> logs = clusterLogs.get(clusterId);
-        if (logs == null) {
-            return Collections.emptyList();
-        }
+        if (logs == null) return Collections.emptyList();
         return new ArrayList<>(logs);
+    }
+
+    @Override
+    public boolean dispatchTeardown(UUID clusterId) {
+        if (!isConnected(clusterId)) return false;
+        appendLog(clusterId, "Dispatching teardown command to remove bootstrapped resources...");
+        if (activeGrpcStreams.containsKey(clusterId)) {
+            return sendGrpcMessage(clusterId, ServerMessage.newBuilder()
+                    .setTeardownCommand(TeardownCommand.newBuilder().setClusterId(clusterId.toString()).build())
+                    .build());
+        }
+        return sendMessage(clusterId, Map.of(
+                "type", "TEARDOWN_COMMAND",
+                "clusterId", clusterId.toString()
+        ));
     }
 
     public boolean sendMessage(UUID clusterId, Map<String, Object> payload) {
@@ -75,6 +136,145 @@ public class AgentSessionRegistry {
         } catch (IOException ex) {
             log.error("Failed to send WebSocket message to cluster {}: {}", clusterId, ex.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Sends a Kubernetes API request through the agent WebSocket tunnel and waits for the response.
+     * This allows a8s-cluster to call any K8s API on the remote cluster without direct port access.
+     * Implements AgentProxyPort so Fabric8ClusterBootstrapAdapter can use it via the domain interface.
+     */
+    @Override
+    public AgentProxyPort.K8sApiResponse sendApiRequest(UUID clusterId, String method, String path, String body, String contentType) {
+        String requestId = clusterId + "-" + requestCounter.incrementAndGet();
+        CompletableFuture<K8sApiResponse> future = new CompletableFuture<>();
+        pendingRequests.put(requestId, future);
+
+        boolean sent;
+        if (activeGrpcStreams.containsKey(clusterId)) {
+            K8sApiRequest.Builder reqBuilder = K8sApiRequest.newBuilder()
+                    .setRequestId(requestId)
+                    .setMethod(method)
+                    .setPath(path);
+            if (contentType != null && !contentType.isBlank()) {
+                reqBuilder.setContentType(contentType);
+            }
+            if (body != null) {
+                reqBuilder.setBody(body);
+            }
+            sent = sendGrpcMessage(clusterId, ServerMessage.newBuilder().setK8SApiRequest(reqBuilder.build()).build());
+        } else {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("type", "K8S_API_REQUEST");
+            payload.put("requestId", requestId);
+            payload.put("method", method);
+            payload.put("path", path);
+            if (contentType != null && !contentType.isBlank()) {
+                payload.put("contentType", contentType);
+            }
+            if (body != null) payload.put("body", body);
+
+            sent = sendMessage(clusterId, payload);
+        }
+        if (!sent) {
+            pendingRequests.remove(requestId);
+            return new AgentProxyPort.K8sApiResponse(503, "{\"message\":\"Agent not connected\"}");
+        }
+
+        try {
+            K8sApiResponse r = future.get(PROXY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return new AgentProxyPort.K8sApiResponse(r.statusCode(), r.body());
+        } catch (TimeoutException ex) {
+            log.warn("K8S_API_REQUEST timed out for cluster {} path={}", clusterId, path);
+            return new AgentProxyPort.K8sApiResponse(504, "{\"message\":\"Agent proxy request timed out\"}");
+        } catch (Exception ex) {
+            log.error("K8S_API_REQUEST failed for cluster {}: {}", clusterId, ex.getMessage());
+            return new AgentProxyPort.K8sApiResponse(500, "{\"message\":\"" + ex.getMessage() + "\"}");
+        } finally {
+            pendingRequests.remove(requestId);
+        }
+    }
+
+    /**
+     * Called by AgentWebSocketHandler when a K8S_API_RESPONSE arrives from the agent.
+     */
+    public void resolveApiResponse(String requestId, int statusCode, String body) {
+        CompletableFuture<K8sApiResponse> future = pendingRequests.remove(requestId);
+        if (future != null) {
+            future.complete(new K8sApiResponse(statusCode, body));
+        } else {
+            log.warn("Received K8S_API_RESPONSE for unknown requestId: {}", requestId);
+        }
+    }
+
+    @Override
+    public AgentProxyPort.HelmCommandResult executeHelmCommand(
+            UUID clusterId,
+            String action,
+            String releaseName,
+            String namespace,
+            String repoName,
+            String repoUrl,
+            String chart,
+            String version,
+            String timeout
+    ) {
+        String requestId = clusterId + "-helm-" + requestCounter.incrementAndGet();
+        CompletableFuture<AgentProxyPort.HelmCommandResult> future = new CompletableFuture<>();
+        pendingHelmCommands.put(requestId, future);
+
+        boolean sent;
+        if (activeGrpcStreams.containsKey(clusterId)) {
+            HelmCommand.Builder cmdBuilder = HelmCommand.newBuilder()
+                    .setRequestId(requestId)
+                    .setAction(action)
+                    .setReleaseName(releaseName)
+                    .setNamespace(namespace);
+            if (repoName != null) cmdBuilder.setRepoName(repoName);
+            if (repoUrl != null) cmdBuilder.setRepoUrl(repoUrl);
+            if (chart != null) cmdBuilder.setChart(chart);
+            if (version != null) cmdBuilder.setVersion(version);
+            if (timeout != null) cmdBuilder.setTimeout(timeout);
+            sent = sendGrpcMessage(clusterId, ServerMessage.newBuilder().setHelmCommand(cmdBuilder.build()).build());
+        } else {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("type", "HELM_COMMAND");
+            payload.put("requestId", requestId);
+            payload.put("action", action);
+            payload.put("releaseName", releaseName);
+            payload.put("namespace", namespace);
+            if (repoName != null) payload.put("repoName", repoName);
+            if (repoUrl != null) payload.put("repoUrl", repoUrl);
+            if (chart != null) payload.put("chart", chart);
+            if (version != null) payload.put("version", version);
+            if (timeout != null) payload.put("timeout", timeout);
+
+            sent = sendMessage(clusterId, payload);
+        }
+        if (!sent) {
+            pendingHelmCommands.remove(requestId);
+            return new AgentProxyPort.HelmCommandResult(false, "Agent not connected");
+        }
+
+        try {
+            return future.get(11, TimeUnit.MINUTES);
+        } catch (TimeoutException ex) {
+            log.warn("HELM_COMMAND timed out for cluster {} release={}", clusterId, releaseName);
+            return new AgentProxyPort.HelmCommandResult(false, "Helm command timed out waiting for agent");
+        } catch (Exception ex) {
+            log.error("HELM_COMMAND failed for cluster {}: {}", clusterId, ex.getMessage());
+            return new AgentProxyPort.HelmCommandResult(false, ex.getMessage());
+        } finally {
+            pendingHelmCommands.remove(requestId);
+        }
+    }
+
+    public void resolveHelmCommandResult(String requestId, boolean success, String output) {
+        CompletableFuture<AgentProxyPort.HelmCommandResult> future = pendingHelmCommands.remove(requestId);
+        if (future != null) {
+            future.complete(new AgentProxyPort.HelmCommandResult(success, output));
+        } else {
+            log.warn("Received HELM_COMMAND_RESULT for unknown requestId: {}", requestId);
         }
     }
 }

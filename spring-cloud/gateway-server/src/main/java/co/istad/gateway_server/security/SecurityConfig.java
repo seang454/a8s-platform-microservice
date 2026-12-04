@@ -20,7 +20,9 @@ public class SecurityConfig {
                 .securityMatcher(ServerWebExchangeMatchers.pathMatchers(
                         "/api/v1/clusters/install-agent.yaml",
                         "/api/v1/clusters/agent/ws",
-                        "/api/v1/agent/connect"
+                        "/api/v1/agent/connect",
+                        "/ws/notifications",
+                        "/ws/notifications/**"
                 ))
                 .authorizeExchange(exchange -> exchange.anyExchange().permitAll())
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)

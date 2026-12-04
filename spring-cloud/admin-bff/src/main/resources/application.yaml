@@ -42,8 +42,8 @@ spring:
       client:
         provider:
           itp-adminbff:
-            issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
-            user-info-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}/userinfo
+            issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
+            user-info-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}/userinfo
         registration:
           itp-adminbff:
             provider: itp-adminbff
@@ -58,7 +58,7 @@ spring:
               - email
       resourceserver:
         jwt:
-          issuer-uri: ${AUTH_SERVER_ISSUER_URI:http://localhost:9090}
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
 
 eureka:
   instance:

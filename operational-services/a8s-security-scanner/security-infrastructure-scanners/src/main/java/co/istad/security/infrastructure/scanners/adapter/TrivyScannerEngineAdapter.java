@@ -13,7 +13,7 @@ public class TrivyScannerEngineAdapter implements ScannerEnginePort {
     private final WebClient webClient;
 
     public TrivyScannerEngineAdapter(
-            @Value("${a8s.trivy.endpoint:http://100.105.135.56:4954}") String endpoint
+            @Value("${a8s.trivy.endpoint:http://localhost:4954}") String endpoint
     ) {
         this.webClient = WebClient.builder().baseUrl(endpoint).build();
     }

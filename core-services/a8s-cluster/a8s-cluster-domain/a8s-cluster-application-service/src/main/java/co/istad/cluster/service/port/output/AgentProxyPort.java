@@ -1,0 +1,40 @@
+package co.istad.cluster.service.port.output;
+
+import java.util.UUID;
+
+/**
+ * Output port for proxying Kubernetes API calls through the in-cluster a8s-agent WebSocket tunnel.
+ * This allows a8s-cluster to control remote clusters that have no public port 6443 exposed.
+ */
+public interface AgentProxyPort {
+
+    record K8sApiResponse(int statusCode, String body) {}
+
+    record HelmCommandResult(boolean success, String output) {}
+
+    /**
+     * Returns true if the agent for the given cluster is currently connected.
+     */
+    boolean isAgentConnected(UUID clusterId);
+
+    /**
+     * Sends a Kubernetes API request through the agent WebSocket tunnel and returns the response.
+     * Blocks until response arrives or times out.
+     */
+    K8sApiResponse sendApiRequest(UUID clusterId, String method, String path, String body, String contentType);
+
+    /**
+     * Executes a Helm INSTALL/UNINSTALL command locally inside the cluster via the connected a8s-agent.
+     */
+    HelmCommandResult executeHelmCommand(
+            UUID clusterId,
+            String action,
+            String releaseName,
+            String namespace,
+            String repoName,
+            String repoUrl,
+            String chart,
+            String version,
+            String timeout
+    );
+}

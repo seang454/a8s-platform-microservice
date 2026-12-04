@@ -1,9 +1,10 @@
 # Development profile (active by default)
-# To test with cloudflared on a remote GCP Kubespray cluster, set:
-#   A8S_PUBLIC_BASE_URL=https://<your-tunnel>.trycloudflare.com
-#   A8S_AGENT_WS_URL=wss://<your-tunnel>.trycloudflare.com/api/v1/agent/connect
+# To test gRPC via Cloudflare Named Tunnel, map agent-grpc.seang.shop -> http2://localhost:9091
+# in your cloudflared config.yml and enable Network -> gRPC in Cloudflare.
 a8s:
   agent:
-    public-base-url: ${A8S_PUBLIC_BASE_URL:https://windsor-possibilities-intensive-explicit.trycloudflare.com}
-    ws-url: ${A8S_AGENT_WS_URL:wss://windsor-possibilities-intensive-explicit.trycloudflare.com/api/v1/agent/connect}
+    public-base-url: ${A8S_PUBLIC_BASE_URL:https://app.seang.shop}
+    ws-url: ${A8S_AGENT_WS_URL:wss://app.seang.shop/api/v1/agent/connect}
+    grpc-target: ${A8S_AGENT_GRPC_TARGET:agent-grpc.seang.shop:443}
+    grpc-tls: ${A8S_AGENT_GRPC_TLS:true}
     image: ${A8S_AGENT_IMAGE:seang454/a8s-agent:1.0.0}

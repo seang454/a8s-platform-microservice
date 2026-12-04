@@ -27,10 +27,11 @@ public class FallbackController {
 
     /**
      * Generic Circuit Breaker Fallback handler for all A8S microservices.
-     * If the service is down, it first attempts to read a cached copy from Redis.
-     * If not found, it returns a clean JSON 503 Service Unavailable response.
+     * Handles any HTTP method (GET, POST, PUT, DELETE, etc.) when a downstream service is down.
+     * If the service is down, it first attempts to read a cached copy from Redis (for GET).
+     * Otherwise, it returns a clean JSON 503 Service Unavailable response.
      */
-    @GetMapping("/**")
+    @RequestMapping("/**")
     public Mono<ResponseEntity<Map<String, Object>>> handleFallback(ServerWebExchange exchange) {
         String path = exchange.getRequest().getPath().value();
         String originalPath = path.replaceFirst("^/fallback", "");

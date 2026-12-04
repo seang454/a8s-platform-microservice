@@ -7,6 +7,7 @@ import co.istad.cluster.domain.command.DegradeClusterCommand;
 import co.istad.cluster.domain.enums.ClusterEnvironment;
 import co.istad.cluster.domain.enums.ClusterProvider;
 import co.istad.cluster.domain.enums.ClusterStatus;
+import co.istad.cluster.domain.enums.StorageProvider;
 import co.istad.cluster.domain.event.ClusterActivatedEvent;
 import co.istad.cluster.domain.event.ClusterCreatedEvent;
 import co.istad.cluster.domain.event.ClusterDegradedEvent;
@@ -43,6 +44,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
     private String apiServerEndpoint;
     private String kubeconfigEncrypted;
     private String defaultIngressDomain;
+    private StorageProvider storageProvider;
     private String connectionMode;
     private String agentToken;
     private Instant createdAt;
@@ -127,7 +129,8 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
             ClusterEnvironment environment,
             String endpoint,
             String kubeconfig,
-            String ingressDomain
+            String ingressDomain,
+            StorageProvider storageProvider
     ) {
         ClusterAggregate cluster = new ClusterAggregate();
         cluster.setId(UUID.randomUUID());
@@ -139,6 +142,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
         cluster.setApiServerEndpoint(endpoint);
         cluster.setKubeconfigEncrypted(kubeconfig);
         cluster.setDefaultIngressDomain(ingressDomain);
+        cluster.setStorageProvider(storageProvider != null ? storageProvider : StorageProvider.LOCAL_STORAGE);
         cluster.setConnectionMode("KUBECONFIG");
         cluster.setCreatedAt(Instant.now());
         return cluster;
@@ -150,6 +154,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
             ClusterProvider provider,
             ClusterEnvironment environment,
             String ingressDomain,
+            StorageProvider storageProvider,
             String agentToken
     ) {
         ClusterAggregate cluster = new ClusterAggregate();
@@ -161,6 +166,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
         cluster.setStatus(ClusterStatus.PENDING);
         cluster.setApiServerEndpoint("https://kubernetes.default.svc");
         cluster.setDefaultIngressDomain(ingressDomain);
+        cluster.setStorageProvider(storageProvider != null ? storageProvider : StorageProvider.LOCAL_STORAGE);
         cluster.setConnectionMode("AGENT");
         cluster.setAgentToken(Objects.requireNonNull(agentToken, "Agent token required"));
         cluster.setCreatedAt(Instant.now());

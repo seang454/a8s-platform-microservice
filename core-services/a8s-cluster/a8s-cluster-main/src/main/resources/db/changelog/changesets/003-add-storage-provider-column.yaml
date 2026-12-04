@@ -1,0 +1,12 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-add-storage-provider-column
+      author: antigravity
+      changes:
+        - addColumn:
+            tableName: clusters
+            columns:
+              - column:
+                  name: storage_provider
+                  type: VARCHAR(50)
+                  defaultValue: LOCAL_STORAGE

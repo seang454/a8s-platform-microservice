@@ -2,6 +2,7 @@ package co.istad.cluster.application.dto;
 
 import co.istad.cluster.domain.enums.ClusterEnvironment;
 import co.istad.cluster.domain.enums.ClusterProvider;
+import co.istad.cluster.domain.enums.StorageProvider;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
@@ -24,5 +25,6 @@ public record CreateClusterRequest(
         String apiServerEndpoint,
 
         String kubeconfigEncrypted,
-        String defaultIngressDomain
+        String defaultIngressDomain,
+        StorageProvider storageProvider
 ) {}
