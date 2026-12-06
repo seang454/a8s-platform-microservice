@@ -46,7 +46,11 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
     private String defaultIngressDomain;
     private StorageProvider storageProvider;
     private String connectionMode;
+    private String ownershipType;
+    private String planTierTag;
     private String agentToken;
+    private String argocdAgentStatus;
+    private Instant argocdAgentConnectedAt;
     private Instant createdAt;
 
     @CommandHandler
@@ -144,6 +148,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
         cluster.setDefaultIngressDomain(ingressDomain);
         cluster.setStorageProvider(storageProvider != null ? storageProvider : StorageProvider.LOCAL_STORAGE);
         cluster.setConnectionMode("KUBECONFIG");
+        cluster.setOwnershipType("BYOC");
         cluster.setCreatedAt(Instant.now());
         return cluster;
     }
@@ -168,6 +173,7 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
         cluster.setDefaultIngressDomain(ingressDomain);
         cluster.setStorageProvider(storageProvider != null ? storageProvider : StorageProvider.LOCAL_STORAGE);
         cluster.setConnectionMode("AGENT");
+        cluster.setOwnershipType("BYOC");
         cluster.setAgentToken(Objects.requireNonNull(agentToken, "Agent token required"));
         cluster.setCreatedAt(Instant.now());
         return cluster;

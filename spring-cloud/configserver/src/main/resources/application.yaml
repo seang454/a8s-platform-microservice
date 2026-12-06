@@ -1,5 +1,21 @@
 server:
   port: 8888
+
 spring:
   application:
     name: configserver
+  profiles:
+    active: ${CONFIG_SERVER_PROFILE:native}
+  cloud:
+    config:
+      server:
+        native:
+          # Supports root shared application.yml + per-service folders config-repo/<service-name>/
+          # Trailing slashes are required so Spring Cloud Config Server treats them as directories.
+          search-locations: ${CONFIG_REPO_LOCATIONS:file:./config-repo/,file:./config-repo/{application}/,file:../../config-repo/,file:../../config-repo/{application}/}
+        # For production / Kubernetes, set CONFIG_SERVER_PROFILE=git and CONFIG_GIT_URI=<repo-url>:
+        git:
+          uri: ${CONFIG_GIT_URI:https://github.com/seang454/a8s-config-repo.git}
+          default-label: ${CONFIG_GIT_BRANCH:main}
+          search-paths: '{application}'
+          clone-on-start: false

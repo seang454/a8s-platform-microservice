@@ -3,11 +3,23 @@ package co.istad.gateway_server.security;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
-import org.springframework.security.config.Customizer;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers;
+import reactor.core.publisher.Mono;
+
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 @Configuration
 @EnableWebFluxSecurity
@@ -37,9 +49,11 @@ public class SecurityConfig {
     public SecurityWebFilterChain webSecurity(ServerHttpSecurity http) {
         http
                 .authorizeExchange(exchange -> exchange
-                        // 1. Public monitoring & fallback endpoints
+                        // 1. Public health/info & fallback endpoints (do not expose /actuator/env, /beans, /heapdump)
                         .pathMatchers(
-                                "/actuator/**",
+                                "/actuator/health",
+                                "/actuator/health/**",
+                                "/actuator/info",
                                 "/fallback/**",
                                 "/favicon.ico"
                         ).permitAll()
@@ -59,7 +73,15 @@ public class SecurityConfig {
                                 "/api/v1/agent/connect"
                         ).permitAll()
 
-                        // 3. All microservice APIs require a valid Bearer JWT
+                        // 3. Admin-only platform APIs require ADMIN or SUPER_ADMIN role
+                        .pathMatchers(
+                                "/api/v1/admin/**",
+                                "/api/v1/dlq/**",
+                                "/api/v1/billing/education-requests/**",
+                                "/actuator/**"
+                        ).hasAnyRole("ADMIN", "SUPER_ADMIN")
+
+                        // 4. All other microservice APIs require a valid Bearer JWT
                         .anyExchange().authenticated()
                 )
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
@@ -67,9 +89,43 @@ public class SecurityConfig {
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
                 .logout(ServerHttpSecurity.LogoutSpec::disable)
 
-                // Enforce OAuth2 JWT Resource Server validation at the edge
-                .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()));
+                // Enforce OAuth2 JWT Resource Server validation + role extraction at the edge
+                .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.jwtAuthenticationConverter(reactiveJwtAuthenticationConverter())));
 
         return http.build();
+    }
+
+    private Converter<Jwt, Mono<AbstractAuthenticationToken>> reactiveJwtAuthenticationConverter() {
+        JwtGrantedAuthoritiesConverter defaultConverter = new JwtGrantedAuthoritiesConverter();
+        return jwt -> {
+            Set<GrantedAuthority> authorities = new HashSet<>();
+            Collection<GrantedAuthority> scopes = defaultConverter.convert(jwt);
+            if (scopes != null) {
+                authorities.addAll(scopes);
+            }
+            addRoleAuthorities(authorities, jwt.getClaimAsStringList("authorities"));
+            addRoleAuthorities(authorities, jwt.getClaimAsStringList("roles"));
+            String principal = jwt.getClaimAsString("preferred_username");
+            if (principal == null || principal.isBlank()) {
+                principal = jwt.getSubject();
+            }
+            return Mono.just(new JwtAuthenticationToken(jwt, authorities, principal));
+        };
+    }
+
+    private void addRoleAuthorities(Set<GrantedAuthority> target, List<String> claims) {
+        if (claims == null) {
+            return;
+        }
+        for (String claim : claims) {
+            if (claim == null || claim.isBlank()) {
+                continue;
+            }
+            String trimmed = claim.trim();
+            target.add(new SimpleGrantedAuthority(trimmed));
+            if (!trimmed.startsWith("ROLE_") && !trimmed.startsWith("SCOPE_")) {
+                target.add(new SimpleGrantedAuthority("ROLE_" + trimmed));
+            }
+        }
     }
 }

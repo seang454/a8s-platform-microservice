@@ -37,6 +37,15 @@ public class ArgoCdClusterRegistrationAdapter implements ArgoCdClusterRegistrati
             log.info("ArgoCD integration disabled or empty cluster API endpoint. Skipping registration for cluster: {}", cluster.getName());
             return;
         }
+        // Agent-mode clusters (Option 2 hub-and-spoke) connect via argocd-agent-principal and
+        // are registered on the Central Hub via Secret argocd/cluster-<uuid> during Stage 2.
+        // Skipping legacy REST registration avoids creating a duplicate https://kubernetes.default.svc entry.
+        if (!StringUtils.hasText(cluster.getKubeconfigEncrypted())
+                || cluster.getApiServerEndpoint().contains("kubernetes.default.svc")) {
+            log.info("Skipping legacy Argo CD REST cluster registration for agent-mode cluster '{}' (managed by argocd-agent hub Secret cluster-{}).",
+                    cluster.getName(), cluster.getId());
+            return;
+        }
 
         try {
             String url = properties.getServerUrl().replaceAll("/+$", "") + "/api/v1/clusters";

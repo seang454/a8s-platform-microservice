@@ -1,0 +1,15 @@
+databaseChangeLog:
+  - changeSet:
+      id: 004-add-argocd-agent-columns
+      author: antigravity
+      changes:
+        - addColumn:
+            tableName: clusters
+            columns:
+              - column:
+                  name: argocd_agent_status
+                  type: VARCHAR(32)
+                  defaultValue: NOT_CONNECTED
+              - column:
+                  name: argocd_agent_connected_at
+                  type: TIMESTAMP WITH TIME ZONE

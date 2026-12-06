@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Create Account — A8S Cloud</title>
+    <link rel="icon" type="image/png" href="/images/a8s-logo.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        :root {
+            --a8s-primary: #f97316;
+            --a8s-secondary: #dc2626;
+            --a8s-bg: #0a0a0a;
+            --a8s-text: #f8fafc;
+        }
+        * { font-family: 'Poppins', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+        body {
+            background-color: var(--a8s-bg);
+            color: var(--a8s-text);
+            min-height: 100vh;
+            background-image:
+                radial-gradient(circle at 18% 12%, rgba(249, 115, 22, 0.14), transparent 38%),
+                radial-gradient(circle at 84% 88%, rgba(220, 38, 38, 0.12), transparent 40%),
+                linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+        }
+        .a8s-card {
+            background: linear-gradient(155deg, rgba(22, 22, 22, 0.96) 0%, rgba(15, 15, 15, 0.92) 72%, rgba(249, 115, 22, 0.06) 100%);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(249, 115, 22, 0.06) inset;
+            backdrop-filter: blur(18px);
+        }
+        .a8s-input {
+            background-color: rgba(10, 10, 10, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #f8fafc;
+            transition: border-color 0.18s ease, box-shadow 0.18s ease;
+        }
+        .a8s-input::placeholder { color: #6b7280; }
+        .a8s-input:focus {
+            outline: none;
+            border-color: #f97316;
+            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.18);
+        }
+        .a8s-btn {
+            background: linear-gradient(135deg, #f97316 0%, #dc2626 100%);
+            box-shadow: 0 10px 28px rgba(249, 115, 22, 0.28);
+            transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+        }
+        .a8s-btn:hover {
+            filter: brightness(1.06);
+            transform: translateY(-1px);
+            box-shadow: 0 14px 32px rgba(249, 115, 22, 0.36);
+        }
+        .a8s-btn:active { transform: translateY(0); }
+    </style>
+</head>
+<body class="antialiased selection:bg-orange-500/30 selection:text-orange-200">
+
+<main class="min-h-screen flex flex-col items-center justify-center px-4 py-10">
+    <!-- Brand Header -->
+    <a href="https://app.seang.shop" class="flex items-center gap-3 mb-7 group">
+        <div class="w-11 h-11 rounded-2xl bg-[#141414] border border-white/10 flex items-center justify-center shadow-lg shadow-orange-500/10 group-hover:border-orange-500/40 transition">
+            <img src="/images/a8s-logo.png" alt="A8S Cloud" class="w-7 h-7 object-contain">
+        </div>
+        <div class="flex flex-col">
+            <span class="text-xl font-extrabold tracking-tight text-white leading-none">
+                A8S <span class="bg-gradient-to-r from-orange-400 to-red-500 bg-clip-text text-transparent">Cloud</span>
+            </span>
+            <span class="text-[11px] font-medium uppercase tracking-[0.18em] text-neutral-400 mt-1">
+                Identity &amp; Access
+            </span>
+        </div>
+    </a>
+
+    <!-- Register Card -->
+    <div class="a8s-card w-full max-w-md rounded-3xl p-7 sm:p-9">
+        <div class="mb-6">
+            <h1 class="text-2xl font-bold tracking-tight text-white">Create your account</h1>
+            <p class="text-sm text-neutral-400 mt-1">Start with your own personal workspace and deploy in minutes.</p>
+        </div>
+
+        <div th:if="${error}" role="alert"
+             class="mb-5 flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+            <svg class="w-5 h-5 text-red-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
+            </svg>
+            <div th:text="${error}">Registration failed.</div>
+        </div>
+
+        <form class="space-y-4" th:action="@{/register}" method="post">
+            <input type="hidden" th:if="${_csrf != null}" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"/>
+
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label for="firstName" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                        First name
+                    </label>
+                    <input type="text" name="firstName" id="firstName" required
+                           class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                           placeholder="Sokha">
+                </div>
+                <div>
+                    <label for="lastName" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                        Last name
+                    </label>
+                    <input type="text" name="lastName" id="lastName"
+                           class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                           placeholder="Chan">
+                </div>
+            </div>
+
+            <div>
+                <label for="username" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                    Username
+                </label>
+                <input type="text" name="username" id="username" required minlength="3"
+                       class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                       placeholder="sokha.dev">
+            </div>
+
+            <div>
+                <label for="email" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                    Email address
+                </label>
+                <input type="email" name="email" id="email" required
+                       class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                       placeholder="you@example.com">
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label for="password" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                        Password
+                    </label>
+                    <input type="password" name="password" id="password" required minlength="6"
+                           class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                           placeholder="••••••••">
+                </div>
+                <div>
+                    <label for="confirmPassword" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                        Confirm password
+                    </label>
+                    <input type="password" name="confirmPassword" id="confirmPassword" required minlength="6"
+                           class="a8s-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                           placeholder="••••••••">
+                </div>
+            </div>
+
+            <button type="submit"
+                    class="a8s-btn w-full rounded-xl py-3 px-5 text-sm font-bold text-white cursor-pointer mt-2">
+                Create account
+            </button>
+        </form>
+
+        <div class="mt-6 pt-5 border-t border-white/10 text-center">
+            <p class="text-xs text-neutral-400">
+                Already have an account?
+                <a href="/login" class="font-semibold text-orange-400 hover:text-orange-300 transition ml-1">
+                    Sign in
+                </a>
+            </p>
+        </div>
+    </div>
+
+    <p class="mt-7 text-xs text-neutral-500 text-center">
+        &copy; 2026 A8S Cloud Platform &middot; Secure OAuth2 / OIDC Identity
+    </p>
+</main>
+
+</body>
+</html>

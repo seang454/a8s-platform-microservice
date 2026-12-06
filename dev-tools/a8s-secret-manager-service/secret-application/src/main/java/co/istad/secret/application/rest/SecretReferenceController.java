@@ -1,5 +1,6 @@
 package co.istad.secret.application.rest;
 
+import co.istad.a8scommonsecurity.util.WorkspaceOwnershipGuard;
 import co.istad.secret.application.dto.CreateSecretReferenceRequest;
 import co.istad.secret.application.dto.SecretReferenceResponse;
 import co.istad.secret.domain.aggregate.SecretReferenceAggregate;
@@ -9,6 +10,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -21,9 +23,16 @@ public class SecretReferenceController {
 
     private final CreateSecretReferenceUseCase createSecretReferenceUseCase;
     private final GetSecretReferenceUseCase getSecretReferenceUseCase;
+    private final WorkspaceOwnershipGuard workspaceOwnershipGuard;
 
     @PostMapping
-    public ResponseEntity<SecretReferenceResponse> createSecret(@Valid @RequestBody CreateSecretReferenceRequest request) {
+    public ResponseEntity<SecretReferenceResponse> createSecret(
+            @Valid @RequestBody CreateSecretReferenceRequest request,
+            Authentication authentication
+    ) {
+        if (!workspaceOwnershipGuard.canAccessWorkspace(request.workspaceId(), authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         CreateSecretReferenceUseCase.CreateSecretReferenceCommand cmd = new CreateSecretReferenceUseCase.CreateSecretReferenceCommand(
                 request.workspaceId(),
                 request.secretKey(),
@@ -35,15 +44,25 @@ public class SecretReferenceController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<SecretReferenceResponse> getSecret(@PathVariable UUID id) {
+    public ResponseEntity<SecretReferenceResponse> getSecret(@PathVariable UUID id, Authentication authentication) {
         return getSecretReferenceUseCase.getSecretById(id)
-                .map(SecretReferenceResponse::fromDomain)
-                .map(ResponseEntity::ok)
+                .map(secret -> {
+                    if (!workspaceOwnershipGuard.canAccessWorkspace(secret.getWorkspaceId(), authentication)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).<SecretReferenceResponse>build();
+                    }
+                    return ResponseEntity.ok(SecretReferenceResponse.fromDomain(secret));
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 
     @GetMapping("/workspace/{workspaceId}")
-    public ResponseEntity<List<SecretReferenceResponse>> getByWorkspaceId(@PathVariable UUID workspaceId) {
+    public ResponseEntity<List<SecretReferenceResponse>> getByWorkspaceId(
+            @PathVariable UUID workspaceId,
+            Authentication authentication
+    ) {
+        if (!workspaceOwnershipGuard.canAccessWorkspace(workspaceId, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<SecretReferenceResponse> list = getSecretReferenceUseCase.getSecretsByWorkspaceId(workspaceId)
                 .stream()
                 .map(SecretReferenceResponse::fromDomain)

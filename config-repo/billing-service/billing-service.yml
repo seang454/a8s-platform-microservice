@@ -1,0 +1,98 @@
+server:
+  port: 20270
+
+spring:
+  main:
+    allow-circular-references: true
+  application:
+    name: billing-service
+  threads:
+    virtual:
+      enabled: true
+
+  # ACID Financial Ledger Datasource
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:16851}/db_a8s_billing
+    username: itpusr
+    password: itp@168
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
+
+  cloud:
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
+
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info
+
+# Axon Framework CQRS Command Bus & Event Store
+axon:
+  axonserver:
+    enabled: false
+  serializer:
+    general: jackson
+    events: jackson
+    messages: jackson
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
+    default-topic: Axon.BillingService.Events
+    client-id: kafka-axon-billing-service
+    message-converter-mode: default
+    properties:
+      security.protocol: PLAINTEXT
+    publisher:
+      confirmation-mode: none
+    producer:
+      retries: 5
+      event-processor-mode: subscribing
+
+bakong:
+  account-id: ${BAKONG_ACCOUNT_ID:sim_pengseang@aclb}
+  gateway-url: ${BAKONG_GATEWAY_URL:https://bakong-relay.seang.shop}
+  gateway-secret: ${BAKONG_GATEWAY_SECRET:}
+  relay-key: ${BAKONG_RELAY_KEY:}
+  nbc-api-mode: ${BAKONG_NBC_API_MODE:true}
+  payment-pending-window-minutes: ${BAKONG_PAYMENT_PENDING_WINDOW_MINUTES:1440}
+  test-mode: ${BAKONG_TEST_MODE:false}
+  test-price: ${BAKONG_TEST_PRICE:0.01}
+  mock-mode: ${BAKONG_MOCK_MODE:true}

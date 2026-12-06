@@ -34,13 +34,19 @@ public class CustomJwtAuthenticationConverter implements Converter<Jwt, Abstract
             authorities.addAll(defaultAuthorities);
         }
 
-        // 2. Extract "authorities" claim injected by A8S iam-service
+        // 2. Extract "authorities" claim injected by A8S iam-service (support both raw authority and ROLE_ prefix)
         List<String> customAuthorities = jwt.getClaimAsStringList("authorities");
         if (customAuthorities != null) {
-            customAuthorities.stream()
-                    .filter(auth -> auth != null && !auth.isBlank())
-                    .map(SimpleGrantedAuthority::new)
-                    .forEach(authorities::add);
+            for (String auth : customAuthorities) {
+                if (auth == null || auth.isBlank()) {
+                    continue;
+                }
+                String trimmed = auth.trim();
+                authorities.add(new SimpleGrantedAuthority(trimmed));
+                if (!trimmed.startsWith("ROLE_") && !trimmed.startsWith("SCOPE_")) {
+                    authorities.add(new SimpleGrantedAuthority("ROLE_" + trimmed));
+                }
+            }
         }
 
         // 3. Extract "roles" claim if present separately

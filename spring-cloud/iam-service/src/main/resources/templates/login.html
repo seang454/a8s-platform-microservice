@@ -3,168 +3,196 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sign In - OAuth2 Authorization Server</title>
+    <title>Sign In — A8S Cloud</title>
+    <link rel="icon" type="image/png" href="/images/a8s-logo.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eff6ff',
-                            100: '#dbeafe',
-                            200: '#bfdbfe',
-                            300: '#93c5fd',
-                            400: '#60a5fa',
-                            500: '#3b82f6',
-                            600: '#2563eb',
-                            700: '#1d4ed8',
-                            800: '#1e40af',
-                            900: '#1e3a8a',
-                            950: '#172554'
-                        }
-                    }
-                }
-            }
+    <style>
+        :root {
+            --a8s-primary: #f97316;
+            --a8s-secondary: #dc2626;
+            --a8s-bg: #0a0a0a;
+            --a8s-surface: #111111;
+            --a8s-surface-strong: #161616;
+            --a8s-border: rgba(255, 255, 255, 0.09);
+            --a8s-text: #f8fafc;
+            --a8s-muted: #9ca3af;
         }
-    </script>
+        * { font-family: 'Poppins', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+        body {
+            background-color: var(--a8s-bg);
+            color: var(--a8s-text);
+            min-height: 100vh;
+            background-image:
+                radial-gradient(circle at 18% 12%, rgba(249, 115, 22, 0.14), transparent 38%),
+                radial-gradient(circle at 84% 88%, rgba(220, 38, 38, 0.12), transparent 40%),
+                linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+        }
+        .a8s-card {
+            background: linear-gradient(155deg, rgba(22, 22, 22, 0.96) 0%, rgba(15, 15, 15, 0.92) 72%, rgba(249, 115, 22, 0.06) 100%);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(249, 115, 22, 0.06) inset;
+            backdrop-filter: blur(18px);
+        }
+        .a8s-input {
+            background-color: rgba(10, 10, 10, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #f8fafc;
+            transition: border-color 0.18s ease, box-shadow 0.18s ease;
+        }
+        .a8s-input::placeholder { color: #6b7280; }
+        .a8s-input:focus {
+            outline: none;
+            border-color: #f97316;
+            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.18);
+        }
+        .a8s-btn {
+            background: linear-gradient(135deg, #f97316 0%, #dc2626 100%);
+            box-shadow: 0 10px 28px rgba(249, 115, 22, 0.28);
+            transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+        }
+        .a8s-btn:hover {
+            filter: brightness(1.06);
+            transform: translateY(-1px);
+            box-shadow: 0 14px 32px rgba(249, 115, 22, 0.36);
+        }
+        .a8s-btn:active { transform: translateY(0); }
+    </style>
 </head>
-<body class="bg-gray-50 dark:bg-gray-900">
+<body class="antialiased selection:bg-orange-500/30 selection:text-orange-200">
 
-<section class="bg-gray-50 dark:bg-gray-900">
-    <div class="flex flex-col items-center justify-center px-6 py-8 mx-auto md:h-screen lg:py-0">
+<main class="min-h-screen flex flex-col items-center justify-center px-4 py-10">
+    <!-- Brand Header -->
+    <a href="https://app.seang.shop" class="flex items-center gap-3 mb-7 group">
+        <div class="w-11 h-11 rounded-2xl bg-[#141414] border border-white/10 flex items-center justify-center shadow-lg shadow-orange-500/10 group-hover:border-orange-500/40 transition">
+            <img src="/images/a8s-logo.png" alt="A8S Cloud" class="w-7 h-7 object-contain">
+        </div>
+        <div class="flex flex-col">
+            <span class="text-xl font-extrabold tracking-tight text-white leading-none">
+                A8S <span class="bg-gradient-to-r from-orange-400 to-red-500 bg-clip-text text-transparent">Cloud</span>
+            </span>
+            <span class="text-[11px] font-medium uppercase tracking-[0.18em] text-neutral-400 mt-1">
+                Identity &amp; Access
+            </span>
+        </div>
+    </a>
 
-        <!-- Logo/Brand -->
-        <a href="#" class="flex items-center mb-6 text-2xl font-semibold text-gray-900 dark:text-white">
-            <img class="w-8 h-8 mr-2" src="https://flowbite.s3.amazonaws.com/blocks/marketing-ui/logo.svg" alt="logo">
-            ITP Identity Server
-        </a>
+    <!-- Auth Card -->
+    <div class="a8s-card w-full max-w-md rounded-3xl p-7 sm:p-9">
+        <div class="mb-6">
+            <h1 class="text-2xl font-bold tracking-tight text-white">Welcome back</h1>
+            <p class="text-sm text-neutral-400 mt-1">Sign in to manage your workspaces, clusters, and deployments.</p>
+        </div>
 
-        <!-- Login Card -->
-        <div class="w-full bg-white rounded-lg shadow dark:border md:mt-0 sm:max-w-md xl:p-0 dark:bg-gray-800 dark:border-gray-700">
-            <div class="p-6 space-y-4 md:space-y-6 sm:p-8">
-
-                <!-- Title -->
-                <h1 class="text-xl font-bold leading-tight tracking-tight text-gray-900 md:text-2xl dark:text-white">
-                    Sign in to your account
-                </h1>
-
-                <!-- Error Message - Spring Security Authentication Failure -->
-                <div th:if="${param.error}" class="flex p-4 mb-4 text-sm text-red-800 rounded-lg bg-red-50 dark:bg-gray-800 dark:text-red-400" role="alert">
-                    <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-[2px]" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
-                        <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
-                    </svg>
-                    <span class="sr-only">Info</span>
-                    <div>
-                        <span class="font-medium">Authentication failed!</span>
-                        <ul class="mt-1.5 list-disc list-inside">
-                            <li>Invalid username or password</li>
-                            <li>Please check your credentials and try again</li>
-                        </ul>
-                    </div>
-                </div>
-
-                <!-- Logout Success Message -->
-                <div th:if="${param.logout}" class="flex p-4 mb-4 text-sm text-green-800 rounded-lg bg-green-50 dark:bg-gray-800 dark:text-green-400" role="alert">
-                    <svg class="flex-shrink-0 inline w-4 h-4 me-3 mt-[2px]" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" viewBox="0 0 20 20">
-                        <path d="M10 .5a9.5 9.5 0 1 0 9.5 9.5A9.51 9.51 0 0 0 10 .5ZM9.5 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 15H8a1 1 0 0 1 0-2h1v-3H8a1 1 0 0 1 0-2h2a1 1 0 0 1 1 1v4h1a1 1 0 0 1 0 2Z"/>
-                    </svg>
-                    <span class="sr-only">Info</span>
-                    <div>
-                        <span class="font-medium">Logout successful!</span> You have been logged out of your account.
-                    </div>
-                </div>
-
-                <!-- Login Form - Spring Security Form Login -->
-                <form class="space-y-4 md:space-y-6" th:action="@{/login}" method="post">
-
-                    <!-- CSRF Token - CRITICAL for Spring Security -->
-                    <input type="hidden" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"/>
-
-                    <!-- Username Field -->
-                    <div>
-                        <label for="username" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                            Username
-                        </label>
-                        <input
-                                type="text"
-                                name="username"
-                                id="username"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                placeholder="Enter your username"
-                                required
-                                autofocus
-                        />
-                    </div>
-
-                    <!-- Password Field -->
-                    <div>
-                        <label for="password" class="block mb-2 text-sm font-medium text-gray-900 dark:text-white">
-                            Password
-                        </label>
-                        <input
-                                type="password"
-                                name="password"
-                                id="password"
-                                placeholder="••••••••"
-                                class="bg-gray-50 border border-gray-300 text-gray-900 rounded-lg focus:ring-primary-600 focus:border-primary-600 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
-                                required
-                        />
-                    </div>
-
-                    <!-- Remember Me & Forgot Password -->
-                    <div class="flex items-center justify-between">
-                        <div class="flex items-start">
-                            <div class="flex items-center h-5">
-                                <input
-                                        id="remember-me"
-                                        name="remember-me"
-                                        aria-describedby="remember"
-                                        type="checkbox"
-                                        class="w-4 h-4 border border-gray-300 rounded bg-gray-50 focus:ring-3 focus:ring-primary-300 dark:bg-gray-700 dark:border-gray-600 dark:focus:ring-primary-600 dark:ring-offset-gray-800"
-                                />
-                            </div>
-                            <div class="ml-3 text-sm">
-                                <label for="remember-me" class="text-gray-500 dark:text-gray-300">
-                                    Remember me
-                                </label>
-                            </div>
-                        </div>
-                        <a href="#" class="text-sm font-medium text-primary-600 hover:underline dark:text-primary-500">
-                            Forgot password?
-                        </a>
-                    </div>
-
-                    <!-- Submit Button -->
-                    <button
-                            type="submit"
-                            class="w-full text-white bg-primary-600 hover:bg-primary-700 focus:ring-4 focus:outline-none focus:ring-primary-300 font-medium rounded-lg text-sm px-5 py-2.5 text-center dark:bg-primary-600 dark:hover:bg-primary-700 dark:focus:ring-primary-800"
-                    >
-                        Sign in
-                    </button>
-
-                    <!-- Sign Up Link -->
-                    <p class="text-sm font-light text-gray-500 dark:text-gray-400">
-                        Don't have an account yet?
-                        <a href="/register" class="font-medium text-primary-600 hover:underline dark:text-primary-500">
-                            Sign up
-                        </a>
-                    </p>
-
-                </form>
-
+        <!-- Authentication Error -->
+        <div th:if="${param.error}" role="alert"
+             class="mb-5 flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+            <svg class="w-5 h-5 text-red-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
+            </svg>
+            <div>
+                <p class="font-semibold text-red-300">Authentication failed</p>
+                <p class="text-xs text-red-200/80 mt-0.5">Invalid username or password. Please check your credentials and try again.</p>
             </div>
         </div>
 
-        <!-- Footer -->
-        <div class="mt-6 text-center">
-            <p class="text-xs text-gray-500 dark:text-gray-400">
-                &copy; 2024 ITP Identity Server. All rights reserved.
-            </p>
+        <!-- Registration Success -->
+        <div th:if="${param.registered}" role="alert"
+             class="mb-5 flex items-start gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+            <svg class="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+            <div>
+                <p class="font-semibold text-emerald-300">Account created!</p>
+                <p class="text-xs text-emerald-200/80 mt-0.5">Sign in with your new credentials to access your personal workspace.</p>
+            </div>
         </div>
 
+        <!-- Logout Success -->
+        <div th:if="${param.logout}" role="alert"
+             class="mb-5 flex items-start gap-3 rounded-2xl border border-orange-500/30 bg-orange-500/10 px-4 py-3 text-sm text-orange-200">
+            <svg class="w-5 h-5 text-orange-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/>
+            </svg>
+            <div>
+                <p class="font-semibold text-orange-300">Signed out</p>
+                <p class="text-xs text-orange-200/80 mt-0.5">You have been logged out safely.</p>
+            </div>
+        </div>
+
+        <form class="space-y-4" th:action="@{/login}" method="post">
+            <input type="hidden" th:if="${_csrf != null}" th:name="${_csrf.parameterName}" th:value="${_csrf.token}"/>
+
+            <div>
+                <label for="username" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                    Username
+                </label>
+                <input
+                        type="text"
+                        name="username"
+                        id="username"
+                        class="a8s-input w-full rounded-xl px-4 py-3 text-sm"
+                        placeholder="Enter your username"
+                        required
+                        autofocus
+                />
+            </div>
+
+            <div>
+                <label for="password" class="block mb-1.5 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                    Password
+                </label>
+                <input
+                        type="password"
+                        name="password"
+                        id="password"
+                        class="a8s-input w-full rounded-xl px-4 py-3 text-sm"
+                        placeholder="••••••••"
+                        required
+                />
+            </div>
+
+            <div class="flex items-center justify-between pt-1">
+                <label for="remember-me" class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                            id="remember-me"
+                            name="remember-me"
+                            type="checkbox"
+                            class="w-4 h-4 rounded border-white/20 bg-neutral-900 accent-orange-500"
+                    />
+                    <span class="text-xs text-neutral-400">Remember me</span>
+                </label>
+                <a href="https://app.seang.shop/account-recovery" class="text-xs font-medium text-orange-400 hover:text-orange-300 transition">
+                    Forgot password?
+                </a>
+            </div>
+
+            <button
+                    type="submit"
+                    class="a8s-btn w-full rounded-xl py-3 px-5 text-sm font-bold text-white cursor-pointer mt-2"
+            >
+                Sign in
+            </button>
+        </form>
+
+        <div class="mt-6 pt-5 border-t border-white/10 text-center">
+            <p class="text-xs text-neutral-400">
+                Don&apos;t have an account yet?
+                <a href="/register" class="font-semibold text-orange-400 hover:text-orange-300 transition ml-1">
+                    Create an account
+                </a>
+            </p>
+        </div>
     </div>
-</section>
+
+    <p class="mt-7 text-xs text-neutral-500 text-center">
+        &copy; 2026 A8S Cloud Platform &middot; Secure OAuth2 / OIDC Identity
+    </p>
+</main>
 
 </body>
 </html>

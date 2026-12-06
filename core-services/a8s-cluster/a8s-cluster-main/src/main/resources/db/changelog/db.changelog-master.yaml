@@ -5,3 +5,7 @@ databaseChangeLog:
       file: db/changelog/changesets/002-add-agent-columns.yaml
   - include:
       file: db/changelog/changesets/003-add-storage-provider-column.yaml
+  - include:
+      file: db/changelog/changesets/004-add-argocd-agent-columns.yaml
+  - include:
+      file: db/changelog/changesets/005-add-ownership-type-column.yaml

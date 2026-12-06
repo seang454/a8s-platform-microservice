@@ -39,15 +39,18 @@ public class DeploymentPipelineApplicationServiceImpl implements TriggerDeployme
         if (argoCdGitOpsDeploymentPort != null) {
             try {
                 String appName = "app-" + (command.projectId() != null ? command.projectId().toString().substring(0, 8) : "default");
-                String revision = command.gitCommitHash() != null ? command.gitCommitHash() : "main";
-                log.info("Triggering Argo CD GitOps deployment for app '{}' on cluster ID: {}", appName, command.clusterId());
+                String revision = command.gitCommitHash() != null ? command.gitCommitHash() : "master";
+                String targetClusterAgent = command.clusterId() != null
+                        ? "cluster-" + command.clusterId()
+                        : null;
+                log.info("Triggering Argo CD GitOps deployment for app '{}' on cluster agent: {}", appName, targetClusterAgent);
                 argoCdGitOpsDeploymentPort.deployOrSyncApplication(
                         appName,
-                        null, // resolved dynamically from cluster registration in Argo CD
+                        targetClusterAgent,
                         "default",
                         null,
                         revision,
-                        "manifests"
+                        "apps"
                 );
             } catch (Exception ex) {
                 log.warn("Argo CD GitOps trigger failed (non-blocking): {}", ex.getMessage());

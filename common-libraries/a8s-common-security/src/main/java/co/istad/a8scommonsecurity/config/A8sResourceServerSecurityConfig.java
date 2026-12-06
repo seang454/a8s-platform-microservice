@@ -1,6 +1,9 @@
 package co.istad.a8scommonsecurity.config;
 
 import co.istad.a8scommonsecurity.converter.CustomJwtAuthenticationConverter;
+import co.istad.a8scommonsecurity.util.PlanEntitlementGuard;
+import co.istad.a8scommonsecurity.util.WorkspaceOwnershipGuard;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -28,6 +31,22 @@ public class A8sResourceServerSecurityConfig {
     }
 
     @Bean
+    @ConditionalOnMissingBean(WorkspaceOwnershipGuard.class)
+    public WorkspaceOwnershipGuard workspaceOwnershipGuard(
+            @Value("${a8s.security.workspace-verify-base-url:http://localhost:8080}") String gatewayBaseUrl
+    ) {
+        return new WorkspaceOwnershipGuard(gatewayBaseUrl);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(PlanEntitlementGuard.class)
+    public PlanEntitlementGuard planEntitlementGuard(
+            @Value("${a8s.security.billing-base-url:http://localhost:20270}") String billingBaseUrl
+    ) {
+        return new PlanEntitlementGuard(billingBaseUrl);
+    }
+
+    @Bean
     @Order(100)
     @ConditionalOnMissingBean(SecurityFilterChain.class)
     public SecurityFilterChain defaultResourceServerFilterChain(HttpSecurity http,
@@ -40,13 +59,16 @@ public class A8sResourceServerSecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(
-                                "/actuator/**",
+                                "/actuator/health",
+                                "/actuator/health/**",
+                                "/actuator/info",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/webjars/**",
                                 "/favicon.ico"
                         ).permitAll()
+                        .requestMatchers("/actuator/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2

@@ -13,7 +13,11 @@ public record ClusterResponse(
         String environment,
         String apiServerEndpoint,
         String defaultIngressDomain,
-        String storageProvider
+        String storageProvider,
+        String connectionMode,
+        String ownershipType,
+        String planTierTag,
+        String argocdAgentStatus
 ) {
     public static ClusterResponse from(ClusterAggregate aggregate) {
         if (aggregate == null) return null;
@@ -26,7 +30,11 @@ public record ClusterResponse(
                 aggregate.getEnvironment() != null ? aggregate.getEnvironment().name() : null,
                 aggregate.getApiServerEndpoint(),
                 aggregate.getDefaultIngressDomain(),
-                aggregate.getStorageProvider() != null ? aggregate.getStorageProvider().name() : null
+                aggregate.getStorageProvider() != null ? aggregate.getStorageProvider().name() : null,
+                aggregate.getConnectionMode() != null ? aggregate.getConnectionMode() : "AGENT",
+                aggregate.getOwnershipType() != null ? aggregate.getOwnershipType() : "BYOC",
+                aggregate.getPlanTierTag() != null && !aggregate.getPlanTierTag().isBlank() ? aggregate.getPlanTierTag() : "ALL",
+                aggregate.getArgocdAgentStatus() != null ? aggregate.getArgocdAgentStatus() : "NOT_CONNECTED"
         );
     }
 }

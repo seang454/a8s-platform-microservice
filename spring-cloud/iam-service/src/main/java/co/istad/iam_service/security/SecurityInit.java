@@ -55,33 +55,28 @@ public class SecurityInit {
         }
     }
 
+    private Role ensureRole(String roleName) {
+        Role existing = roleRepository.findByName(roleName);
+        if (existing != null) {
+            return existing;
+        }
+        Role role = new Role();
+        role.setName(roleName);
+        Role saved = roleRepository.save(role);
+        log.info("Initialized role '{}' with id={}", saved.getName(), saved.getId());
+        return saved;
+    }
+
     @PostConstruct
     public void init() {
+        // 1. Always ensure the platform roles exist in the `roles` table first
+        Role superAdminRole = ensureRole("SUPER_ADMIN");
+        Role adminRole = ensureRole("ADMIN");
+        Role ownerRole = ensureRole("OWNER");
+        Role userRole = ensureRole("USER");
+
+        // 2. Seed initial admin user if DB is empty
         if (userRepository.count() == 0) {
-            List<User> users = new ArrayList<>();
-            User user = new User();
-            user.setUuid(UUID.randomUUID().toString());
-            user.setUsername("dara");
-            user.setPassword(passwordEncoder.encode("qwer"));
-            user.setEmail("sisovandara@gmail.com");
-            user.setDob(LocalDate.of(2004, 10, 8));
-            user.setGender("Male");
-            user.setProfileImage("https://i.pinimg.com/1200x/87/17/e1/8717e10f1de9cece362988c51616a4cd.jpg");
-            user.setCoverImage("https://i.pinimg.com/1200x/87/17/e1/8717e10f1de9cece362988c51616a4cd.jpg");
-            user.setFamilyName("Kong");
-            user.setGivenName("Sisovandara");
-            user.setPhoneNumber("017349304");
-            user.setAccountNonExpired(true);
-            user.setAccountNonLocked(true);
-            user.setCredentialsNonExpired(true);
-            user.setIsEnabled(true);
-
-            // Assign role to user
-            Set<Role> roles = new HashSet<>();
-            roles.add(roleRepository.findByName("SUPER_ADMIN"));
-            roles.add(roleRepository.findByName("USER"));
-            user.setRoles(roles);
-
             User user1 = new User();
             user1.setUuid(UUID.randomUUID().toString());
             user1.setUsername("seang");
@@ -99,17 +94,30 @@ public class SecurityInit {
             user1.setCredentialsNonExpired(true);
             user1.setIsEnabled(true);
 
-            // Assign role to user
             Set<Role> roles1 = new HashSet<>();
-            roles1.add(roleRepository.findByName("SUPER_ADMIN"));
-            roles1.add(roleRepository.findByName("USER"));
+            roles1.add(superAdminRole);
+            roles1.add(adminRole);
+            roles1.add(userRole);
             user1.setRoles(roles1);
 
-            users.add(user);
-            users.add(user1);
-            userRepository.saveAll(users);
-            log.info("Users have been saved: {}, {}", user.getId(), user1.getId());
+            User saved = userRepository.save(user1);
+            log.info("Initialized default admin user '{}' (id={}, uuid={}) with roles SUPER_ADMIN, ADMIN, USER",
+                    saved.getUsername(), saved.getId(), saved.getUuid());
+            return;
         }
+
+        // 3. Backfill roles on existing default admin user if user_roles was empty
+        userRepository.findByUsername("seang").ifPresent(existingAdmin -> {
+            if (existingAdmin.getRoles() == null || existingAdmin.getRoles().isEmpty()) {
+                Set<Role> roles = new HashSet<>();
+                roles.add(superAdminRole);
+                roles.add(adminRole);
+                roles.add(userRole);
+                existingAdmin.setRoles(roles);
+                userRepository.save(existingAdmin);
+                log.info("Backfilled SUPER_ADMIN, ADMIN, USER roles for existing user '{}'", existingAdmin.getUsername());
+            }
+        });
     }
 
     @PostConstruct
@@ -220,11 +228,14 @@ public class SecurityInit {
                 .redirectUris(uris -> {
                     uris.add("http://localhost:9991/login/oauth2/code/itp-adminbff");
                     uris.add("http://localhost:9991");
+                    uris.add("https://admin.seang.shop/login/oauth2/code/itp-adminbff");
+                    uris.add("https://admin.seang.shop");
                 })
 
                 // This the {baseUrl} that we use to Redirect to this URL "http://localhost:9991" when do the OIDC logout after
                 .postLogoutRedirectUris(uris -> {
                     uris.add("http://localhost:9991");
+                    uris.add("https://admin.seang.shop");
                 })
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)//TODO: grant_type:client_credentials, client_id & client_secret, redirect_uri

@@ -1,8 +1,11 @@
 dependencies {
     api project(':core-services:a8s-cluster:a8s-cluster-domain:a8s-cluster-application-service')
     api project(':core-services:a8s-cluster:a8s-cluster-api')
+    implementation project(':common-libraries:a8s-common-security')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-websocket'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
     implementation 'io.grpc:grpc-netty-shaded:1.70.0'
 }

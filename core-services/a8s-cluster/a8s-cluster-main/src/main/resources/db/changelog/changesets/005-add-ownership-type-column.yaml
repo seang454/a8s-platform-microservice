@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-add-ownership-type-column
+      author: antigravity
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            - columnExists:
+                tableName: clusters
+                columnName: ownership_type
+      changes:
+        - addColumn:
+            tableName: clusters
+            columns:
+              - column:
+                  name: ownership_type
+                  type: VARCHAR(20)
+                  defaultValue: BYOC
+                  constraints:
+                    nullable: false

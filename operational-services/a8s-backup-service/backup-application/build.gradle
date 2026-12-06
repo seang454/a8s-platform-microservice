@@ -1,4 +1,5 @@
 dependencies {
+    implementation project(':common-libraries:a8s-common-security')
     implementation project(':operational-services:a8s-backup-service:backup-domain:backup-application-service')
     implementation project(':operational-services:a8s-backup-service:backup-api')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'

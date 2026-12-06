@@ -18,10 +18,16 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
@@ -139,12 +145,61 @@ public class SecurityConfig {
      */
     @Bean
     @Order(2)
+    public SecurityFilterChain apiResourceServerFilterChain(HttpSecurity http, JwtDecoder jwtDecoder) throws Exception {
+        JwtGrantedAuthoritiesConverter defaultConverter = new JwtGrantedAuthoritiesConverter();
+        http
+                .securityMatcher("/api/v1/**")
+                .csrf(AbstractHttpConfigurer::disable)
+                .cors(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/v1/auth/register").permitAll()
+                        .requestMatchers("/api/v1/admin/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .anyRequest().authenticated()
+                )
+                .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt
+                        .decoder(jwtDecoder)
+                        .jwtAuthenticationConverter(token -> {
+                            java.util.Set<GrantedAuthority> authorities = new java.util.HashSet<>();
+                            var scopes = defaultConverter.convert(token);
+                            if (scopes != null) {
+                                authorities.addAll(scopes);
+                            }
+                            addRoleClaims(authorities, token.getClaimAsStringList("authorities"));
+                            addRoleClaims(authorities, token.getClaimAsStringList("roles"));
+                            String principal = token.getClaimAsString("preferred_username");
+                            if (principal == null || principal.isBlank()) {
+                                principal = token.getSubject();
+                            }
+                            return new JwtAuthenticationToken(token, authorities, principal);
+                        })
+                ));
+        return http.build();
+    }
+
+    private void addRoleClaims(java.util.Set<GrantedAuthority> target, java.util.List<String> claims) {
+        if (claims == null) return;
+        for (String c : claims) {
+            if (c == null || c.isBlank()) continue;
+            String trimmed = c.trim();
+            target.add(new SimpleGrantedAuthority(trimmed));
+            if (!trimmed.startsWith("ROLE_") && !trimmed.startsWith("SCOPE_")) {
+                target.add(new SimpleGrantedAuthority("ROLE_" + trimmed));
+            }
+        }
+    }
+
+    @Bean
+    @Order(3)
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
                 .authorizeHttpRequests(request -> request
                         .requestMatchers("/login/oauth2/**", "/resources/**", "/oauth2/login/**", "/public/**").permitAll()
                         .requestMatchers(
                                 "/login",
+                                "/register",
                                 "/error",
                                 "/favicon.ico",
                                 "/.well-known/**",
@@ -207,34 +262,7 @@ public class SecurityConfig {
         return http.build();
     }
 
-    // ============== JWT/JWK Configuration ==============
-
-    @Bean
-    public JWKSource<SecurityContext> jwkSource() {
-        KeyPair keyPair = generateRsaKey();
-        RSAPublicKey publicKey = (RSAPublicKey) keyPair.getPublic();
-        RSAPrivateKey privateKey = (RSAPrivateKey) keyPair.getPrivate();
-
-        RSAKey rsaKey = new RSAKey.Builder(publicKey)
-                .privateKey(privateKey)
-                .keyID(UUID.randomUUID().toString())
-                .build();
-
-        JWKSet jwkSet = new JWKSet(rsaKey);
-        return new ImmutableJWKSet<>(jwkSet);
-    }
-
-    private static KeyPair generateRsaKey() {
-        KeyPair keyPair;
-        try {
-            KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
-            keyPairGenerator.initialize(2048);
-            keyPair = keyPairGenerator.generateKeyPair();
-        } catch (Exception ex) {
-            throw new IllegalStateException(ex);
-        }
-        return keyPair;
-    }
+    // ============== JWT/JWK Configuration (jwkSource provided by PersistentJwkConfig) ==============
 
     @Bean
     public JwtDecoder jwtDecoder(JWKSource<SecurityContext> jwkSource) {

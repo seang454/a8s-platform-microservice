@@ -10,6 +10,7 @@ dependencies {
     implementation project(':common-libraries:a8s-common-events')
 
     implementation 'org.springframework.boot:spring-boot-starter-data-mongodb'
+    implementation 'org.axonframework.extensions.mongo:axon-mongo:4.11.0'
     implementation 'org.springframework.boot:spring-boot-starter-webclient'
     implementation 'org.springframework.cloud:spring-cloud-starter-stream-kafka'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'

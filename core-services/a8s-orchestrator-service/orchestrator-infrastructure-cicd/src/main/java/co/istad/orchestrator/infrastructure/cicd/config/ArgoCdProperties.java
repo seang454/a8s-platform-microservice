@@ -14,5 +14,7 @@ public class ArgoCdProperties {
     private String username;
     private String password;
     private boolean bypassSslVerification = true;
-    private String defaultRepoUrl = "https://github.com/Vuthy-Tourn/platform-gitops";
+    private String defaultRepoUrl = "https://github.com/seang454/db-cluster-gitops.git";
+    private String blueprintsRepoUrl = "https://github.com/seang454/a8s-blueprints.git";
+    private String defaultRevision = "master";
 }

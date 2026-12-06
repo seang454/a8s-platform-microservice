@@ -6,9 +6,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.oauth2.core.oidc.OidcUserInfo;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -37,13 +39,28 @@ public class OidcUserInfoService {
                     claims.put("picture", user.getProfileImage());
                     claims.put("gender", user.getGender());
 
-                    var authorities = user.getRoles().stream()
-                            .flatMap(role -> role.getPermissions().stream())
-                            .map(permission -> permission.getName())
-                            .collect(Collectors.toList());
-                    claims.put("authorities", authorities);
+                    Set<String> roles = new LinkedHashSet<>();
+                    Set<String> authorities = new LinkedHashSet<>();
+                    if (user.getRoles() != null) {
+                        user.getRoles().forEach(role -> {
+                            if (role != null && role.getName() != null && !role.getName().isBlank()) {
+                                String roleName = role.getName().trim();
+                                roles.add(roleName);
+                                authorities.add(roleName.startsWith("ROLE_") ? roleName : "ROLE_" + roleName);
+                            }
+                            if (role != null && role.getPermissions() != null) {
+                                role.getPermissions().forEach(permission -> {
+                                    if (permission != null && permission.getName() != null && !permission.getName().isBlank()) {
+                                        authorities.add(permission.getName().trim());
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    claims.put("roles", new ArrayList<>(roles));
+                    claims.put("authorities", new ArrayList<>(authorities));
 
-                    log.info("User info loaded successfully: {}", claims);
+                    log.info("User info loaded successfully for {}: roles={}", username, roles);
                     return new OidcUserInfo(claims);
                 })
                 .orElse(null);

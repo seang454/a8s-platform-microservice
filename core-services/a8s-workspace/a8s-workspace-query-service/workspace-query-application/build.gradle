@@ -1,5 +1,6 @@
 dependencies {
     implementation project(':core-services:a8s-workspace:a8s-workspace-query-service:workspace-query-domain')
     implementation project(':core-services:a8s-workspace:a8s-workspace-api')
+    implementation project(':common-libraries:a8s-common-security')
     implementation 'org.springframework.boot:spring-boot-starter-webflux'
 }

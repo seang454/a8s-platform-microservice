@@ -44,29 +44,51 @@ public class ArgoCdGitOpsDeploymentAdapter implements ArgoCdGitOpsDeploymentPort
             return;
         }
 
-        String destinationServer = StringUtils.hasText(targetClusterEndpoint)
-                ? targetClusterEndpoint
-                : "https://kubernetes.default.svc";
-
         String repo = StringUtils.hasText(gitRepoUrl) ? gitRepoUrl : properties.getDefaultRepoUrl();
-        String revision = StringUtils.hasText(targetRevision) ? targetRevision : "main";
+        String revision = StringUtils.hasText(targetRevision) ? targetRevision : properties.getDefaultRevision();
         String targetNamespace = StringUtils.hasText(namespace) ? namespace : "default";
         String repoPath = StringUtils.hasText(path) ? path : ".";
 
+        // Option 2 (argocd-agent hub-and-spoke):
+        // If targetClusterEndpoint is a cluster agent name ("cluster-<uuid>") or a raw UUID,
+        // place the Application in hub namespace "cluster-<uuid>" and target destination.name="cluster-<uuid>".
+        String agentClusterName = resolveAgentClusterName(targetClusterEndpoint);
+        String appNamespace = agentClusterName != null ? agentClusterName : "argocd";
+        String destinationServer = agentClusterName == null
+                ? (StringUtils.hasText(targetClusterEndpoint) ? targetClusterEndpoint : "https://kubernetes.default.svc")
+                : null;
+
         try {
-            boolean exists = checkIfAppExists(applicationName);
+            boolean exists = checkIfAppExists(applicationName, appNamespace);
             if (!exists) {
-                createApplication(applicationName, destinationServer, targetNamespace, repo, revision, repoPath);
+                createApplication(applicationName, appNamespace, agentClusterName, destinationServer, targetNamespace, repo, revision, repoPath);
             }
-            syncApplication(applicationName);
+            syncApplication(applicationName, appNamespace);
         } catch (Exception ex) {
             log.warn("ArgoCD GitOps application deployment dispatch failed: {}", ex.getMessage());
         }
     }
 
-    private boolean checkIfAppExists(String applicationName) {
+    private String resolveAgentClusterName(String targetClusterEndpoint) {
+        if (!StringUtils.hasText(targetClusterEndpoint)) {
+            return null;
+        }
+        String trimmed = targetClusterEndpoint.trim();
+        if (trimmed.startsWith("cluster-")) {
+            return trimmed;
+        }
+        // Raw UUID -> normalize to cluster-<uuid>
+        if (trimmed.matches("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) {
+            return "cluster-" + trimmed;
+        }
+        return null;
+    }
+
+    private boolean checkIfAppExists(String applicationName, String appNamespace) {
         try {
-            String url = properties.getServerUrl().replaceAll("/+$", "") + "/api/v1/applications/" + applicationName;
+            String url = properties.getServerUrl().replaceAll("/+$", "")
+                    + "/api/v1/applications/" + applicationName
+                    + "?appNamespace=" + appNamespace;
             HttpHeaders headers = buildHeaders();
             HttpEntity<Void> entity = new HttpEntity<>(headers);
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
@@ -81,6 +103,8 @@ public class ArgoCdGitOpsDeploymentAdapter implements ArgoCdGitOpsDeploymentPort
 
     private void createApplication(
             String name,
+            String appNamespace,
+            String destinationName,
             String destinationServer,
             String destinationNamespace,
             String repoUrl,
@@ -95,7 +119,11 @@ public class ArgoCdGitOpsDeploymentAdapter implements ArgoCdGitOpsDeploymentPort
         source.put("path", path);
 
         Map<String, Object> destination = new LinkedHashMap<>();
-        destination.put("server", destinationServer);
+        if (StringUtils.hasText(destinationName)) {
+            destination.put("name", destinationName);
+        } else {
+            destination.put("server", destinationServer);
+        }
         destination.put("namespace", destinationNamespace);
 
         Map<String, Object> automated = new LinkedHashMap<>();
@@ -113,7 +141,7 @@ public class ArgoCdGitOpsDeploymentAdapter implements ArgoCdGitOpsDeploymentPort
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("name", name);
-        metadata.put("namespace", "argocd");
+        metadata.put("namespace", appNamespace);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("metadata", metadata);
@@ -122,16 +150,18 @@ public class ArgoCdGitOpsDeploymentAdapter implements ArgoCdGitOpsDeploymentPort
         HttpHeaders headers = buildHeaders();
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
 
-        log.info("Creating ArgoCD application '{}' targeting remote cluster '{}' (namespace: {})", name, destinationServer, destinationNamespace);
+        log.info("Creating ArgoCD application '{}/{}' targeting '{}' (namespace: {})",
+                appNamespace, name, destinationName != null ? destinationName : destinationServer, destinationNamespace);
         restTemplate.postForEntity(url, entity, String.class);
     }
 
-    private void syncApplication(String name) {
-        String url = properties.getServerUrl().replaceAll("/+$", "") + "/api/v1/applications/" + name + "/sync";
+    private void syncApplication(String name, String appNamespace) {
+        String url = properties.getServerUrl().replaceAll("/+$", "")
+                + "/api/v1/applications/" + name + "/sync?appNamespace=" + appNamespace;
         HttpHeaders headers = buildHeaders();
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(Map.of(), headers);
 
-        log.info("Triggering sync on ArgoCD application '{}'", name);
+        log.info("Triggering sync on ArgoCD application '{}/{}'", appNamespace, name);
         restTemplate.postForEntity(url, entity, String.class);
     }
 

@@ -1,0 +1,22 @@
+# ==============================================================================
+# Shared defaults loaded by ALL microservices from Spring Cloud Config Server.
+# Individual <service-name>.yml files override any property defined here.
+# ==============================================================================
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+logging:
+  level:
+    root: info
+    co.istad: info

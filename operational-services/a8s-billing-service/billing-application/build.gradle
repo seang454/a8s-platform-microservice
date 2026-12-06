@@ -1,6 +1,8 @@
 dependencies {
+    implementation project(':common-libraries:a8s-common-security')
     implementation project(':operational-services:a8s-billing-service:billing-domain:billing-application-service')
     implementation project(':operational-services:a8s-billing-service:billing-api')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
 }

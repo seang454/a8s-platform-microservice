@@ -10,6 +10,7 @@ import java.util.UUID;
 public interface CreateClusterUseCase {
     ClusterAggregate createCluster(CreateClusterCommand command);
     ClusterAggregate createAgentCluster(CreateAgentClusterCommand command);
+    ClusterAggregate createManagedAgentCluster(CreateAgentClusterCommand command);
 
     record CreateClusterCommand(
             UUID workspaceId,

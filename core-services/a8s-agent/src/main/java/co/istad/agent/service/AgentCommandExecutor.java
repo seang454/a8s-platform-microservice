@@ -29,7 +29,11 @@ public class AgentCommandExecutor {
 
     private static final Path SA_TOKEN_PATH = Path.of("/var/run/secrets/kubernetes.io/serviceaccount/token");
 
-    public record ApiExecutionResult(int statusCode, String body) {}
+    public record ApiExecutionResult(int statusCode, String body, byte[] rawBody, String contentType) {
+        public ApiExecutionResult(int statusCode, String body) {
+            this(statusCode, body, body != null ? body.getBytes(StandardCharsets.UTF_8) : new byte[0], "application/json");
+        }
+    }
     public record HelmExecutionResult(boolean success, String output) {}
 
     private final HttpClient k8sHttpClient = HttpClient.newBuilder()
@@ -38,9 +42,14 @@ public class AgentCommandExecutor {
             .build();
 
     public ApiExecutionResult executeK8sApiRequest(String method, String path, String body, String contentType) {
+        return executeK8sApiRequest(method, path, body, contentType, null);
+    }
+
+    public ApiExecutionResult executeK8sApiRequest(String method, String path, String body, String contentType, String cookie) {
         String normalizedMethod = (method == null || method.isBlank()) ? "GET" : method.toUpperCase();
         String normalizedPath = (path == null || path.isBlank()) ? "/api/v1" : path;
         String normalizedContentType = (contentType == null || contentType.isBlank()) ? "application/json" : contentType;
+        boolean isServiceProxy = normalizedPath.contains("/proxy");
 
         try {
             String token = Files.readString(SA_TOKEN_PATH).trim();
@@ -48,9 +57,15 @@ public class AgentCommandExecutor {
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                     .uri(URI.create("https://kubernetes.default.svc" + normalizedPath))
                     .header("Authorization", "Bearer " + token)
-                    .header("Content-Type", normalizedContentType)
-                    .header("Accept", "application/json")
+                    .header("Accept", isServiceProxy ? "*/*" : "application/json")
                     .timeout(Duration.ofSeconds(30));
+
+            if (body != null && !body.isBlank()) {
+                reqBuilder.header("Content-Type", normalizedContentType);
+            }
+            if (cookie != null && !cookie.isBlank()) {
+                reqBuilder.header("Cookie", cookie);
+            }
 
             HttpRequest.BodyPublisher publisher = (body != null && !body.isBlank())
                     ? HttpRequest.BodyPublishers.ofString(body)
@@ -58,8 +73,15 @@ public class AgentCommandExecutor {
 
             reqBuilder.method(normalizedMethod, publisher);
 
-            HttpResponse<String> response = k8sHttpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
-            return new ApiExecutionResult(response.statusCode(), response.body() != null ? response.body() : "");
+            HttpResponse<byte[]> response = k8sHttpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofByteArray());
+            byte[] rawBytes = response.body() != null ? response.body() : new byte[0];
+            String respContentType = response.headers().firstValue("content-type").orElse("");
+            boolean isBinary = respContentType.startsWith("image/")
+                    || respContentType.startsWith("font/")
+                    || respContentType.contains("octet-stream")
+                    || respContentType.contains("wasm");
+            String textBody = isBinary ? "" : new String(rawBytes, StandardCharsets.UTF_8);
+            return new ApiExecutionResult(response.statusCode(), textBody, rawBytes, respContentType);
         } catch (Exception ex) {
             log.error("K8S_API_REQUEST failed for path={}: {}", normalizedPath, ex.getMessage());
             String safeMsg = ex.getMessage() != null ? ex.getMessage().replace("\"", "'") : "Internal error";

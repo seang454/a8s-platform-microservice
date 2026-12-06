@@ -39,7 +39,11 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
     private final Map<String, CompletableFuture<AgentProxyPort.HelmCommandResult>> pendingHelmCommands = new ConcurrentHashMap<>();
     private final AtomicInteger requestCounter = new AtomicInteger(0);
 
-    public record K8sApiResponse(int statusCode, String body) {}
+    public record K8sApiResponse(int statusCode, String body, byte[] rawBody, String contentType) {
+        public K8sApiResponse(int statusCode, String body) {
+            this(statusCode, body, body != null ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8) : new byte[0], null);
+        }
+    }
 
     public void registerSession(UUID clusterId, WebSocketSession session) {
         activeSessions.put(clusterId, session);
@@ -146,6 +150,11 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
      */
     @Override
     public AgentProxyPort.K8sApiResponse sendApiRequest(UUID clusterId, String method, String path, String body, String contentType) {
+        return sendApiRequest(clusterId, method, path, body, contentType, null);
+    }
+
+    @Override
+    public AgentProxyPort.K8sApiResponse sendApiRequest(UUID clusterId, String method, String path, String body, String contentType, String cookie) {
         String requestId = clusterId + "-" + requestCounter.incrementAndGet();
         CompletableFuture<K8sApiResponse> future = new CompletableFuture<>();
         pendingRequests.put(requestId, future);
@@ -162,6 +171,9 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
             if (body != null) {
                 reqBuilder.setBody(body);
             }
+            if (cookie != null && !cookie.isBlank()) {
+                reqBuilder.setCookie(cookie);
+            }
             sent = sendGrpcMessage(clusterId, ServerMessage.newBuilder().setK8SApiRequest(reqBuilder.build()).build());
         } else {
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -173,6 +185,7 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
                 payload.put("contentType", contentType);
             }
             if (body != null) payload.put("body", body);
+            if (cookie != null && !cookie.isBlank()) payload.put("cookie", cookie);
 
             sent = sendMessage(clusterId, payload);
         }
@@ -183,7 +196,7 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
 
         try {
             K8sApiResponse r = future.get(PROXY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            return new AgentProxyPort.K8sApiResponse(r.statusCode(), r.body());
+            return new AgentProxyPort.K8sApiResponse(r.statusCode(), r.body(), r.rawBody(), r.contentType());
         } catch (TimeoutException ex) {
             log.warn("K8S_API_REQUEST timed out for cluster {} path={}", clusterId, path);
             return new AgentProxyPort.K8sApiResponse(504, "{\"message\":\"Agent proxy request timed out\"}");
@@ -199,9 +212,16 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
      * Called by AgentWebSocketHandler when a K8S_API_RESPONSE arrives from the agent.
      */
     public void resolveApiResponse(String requestId, int statusCode, String body) {
+        resolveApiResponse(requestId, statusCode, body, null, null);
+    }
+
+    public void resolveApiResponse(String requestId, int statusCode, String body, byte[] rawBody, String contentType) {
         CompletableFuture<K8sApiResponse> future = pendingRequests.remove(requestId);
         if (future != null) {
-            future.complete(new K8sApiResponse(statusCode, body));
+            byte[] effectiveRaw = (rawBody != null && rawBody.length > 0)
+                    ? rawBody
+                    : (body != null ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8) : new byte[0]);
+            future.complete(new K8sApiResponse(statusCode, body, effectiveRaw, contentType));
         } else {
             log.warn("Received K8S_API_RESPONSE for unknown requestId: {}", requestId);
         }

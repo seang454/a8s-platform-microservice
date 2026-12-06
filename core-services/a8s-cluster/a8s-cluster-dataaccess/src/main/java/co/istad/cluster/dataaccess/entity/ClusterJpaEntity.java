@@ -48,8 +48,20 @@ public class ClusterJpaEntity {
     @Column(name = "connection_mode", length = 30)
     private String connectionMode;
 
+    @Column(name = "ownership_type", nullable = false, length = 20)
+    private String ownershipType;
+
+    @Column(name = "plan_tier_tag", length = 20)
+    private String planTierTag;
+
     @Column(name = "agent_token", length = 128, unique = true)
     private String agentToken;
+
+    @Column(name = "argocd_agent_status", length = 32)
+    private String argocdAgentStatus;
+
+    @Column(name = "argocd_agent_connected_at")
+    private Instant argocdAgentConnectedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

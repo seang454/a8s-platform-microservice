@@ -1,51 +1,7 @@
-server:
-  port: 20274
-
 spring:
   application:
     name: security-scanner
   profiles:
-    active: dev
-  threads:
-    virtual:
-      enabled: true
-
-  # Security Vulnerability & CVE Report Store
-  data:
-    mongodb:
-      uri: mongodb://${MONGO_USER:itpusr}:${MONGO_PASSWORD:itp@168}@${MONGO_HOST:localhost}:${MONGO_PORT:27017}/a8s_security_db?authSource=admin
-      auto-index-creation: true
-
-  cloud:
-    stream:
-      kafka:
-        binder:
-          brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
-
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   config:
-    import: optional:configserver:http://localhost:8888
-
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
-
-eureka:
-  instance:
-    instance-id: ${spring.application.name}:${server.port}
-    prefer-ip-address: true
-  client:
-    service-url:
-      defaultZone: http://localhost:8761/eureka/
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info,metrics,prometheus
-
-logging:
-  level:
-    root: info
-    co.istad: info
+    import: configserver:${CONFIG_SERVER_URL:http://localhost:8888}

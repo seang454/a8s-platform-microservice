@@ -3,7 +3,10 @@ package co.istad.cluster.infrastructure.helm.adapter;
 import co.istad.cluster.service.port.output.AgentProxyPort;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.domain.enums.StorageProvider;
+import co.istad.cluster.infrastructure.helm.config.ArgoCdProperties;
 import co.istad.cluster.infrastructure.helm.config.PlatformTelemetryProperties;
+import co.istad.cluster.service.dto.ArgoCdAgentStatusInfo;
+import co.istad.cluster.service.dto.ArgoCdPortForwardInfo;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport.ComponentInspectionResult;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport.ComponentState;
@@ -60,8 +63,11 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
 
     private final PlatformTelemetryProperties telemetryProperties;
     private final AgentProxyPort agentProxyPort;
+    private final ArgoCdProperties argoCdProperties;
     private final Map<UUID, AutoCloseable> activeLonghornHandles = new ConcurrentHashMap<>();
     private final Map<UUID, LonghornPortForwardInfo> activeLonghornInfos = new ConcurrentHashMap<>();
+    private final Map<UUID, AutoCloseable> activeArgoCdHandles = new ConcurrentHashMap<>();
+    private final Map<UUID, ArgoCdPortForwardInfo> activeArgoCdInfos = new ConcurrentHashMap<>();
 
     @Override
     public ClusterPreflightReport runPreflightSizing(ClusterAggregate cluster) {
@@ -154,6 +160,9 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             inspectOperator(client, "MySQLOperator", "perconaxtradbclusters.pxc.percona.com", "databases", "percona-xtradb-cluster-operator", "pxc.percona.com/v1", results);
             inspectOperator(client, "CassandraOperator", "k8ssandraclusters.k8ssandra.io", "databases", "k8ssandra-operator", "k8ssandra.io/v1alpha1", results);
 
+            // 5. Argo CD (Stage 1 - skip if already installed)
+            inspectArgoCd(client, results);
+
             boolean hasConflict = results.stream().anyMatch(r -> r.state() == ComponentState.CONFLICT);
             boolean canProceed = !hasConflict;
             String status = canProceed ? "COMPATIBLE" : "CONFLICT_PAUSED";
@@ -188,6 +197,11 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             // Steps 4 & 5: Ensure Missing Prerequisites & Database Operators
             deployMissingComponents(client, report, cluster);
 
+            // Step 5b: Stage 1 - Idempotently install Argo CD (same as Kubespray argocd_enabled: true; skip if already present)
+            if (argoCdProperties.isBootstrapEnabled()) {
+                deployArgoCdIfMissing(client, cluster);
+            }
+
             // Step 6: Deploy Edge Observability Agents (Alloy & Thanos Sidecar configs)
             deployTelemetryShippers(client, cluster);
 
@@ -203,6 +217,7 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     public void teardownBootstrappedResources(ClusterAggregate cluster) {
         log.info("Tearing down all bootstrapped platform resources on cluster '{}'", cluster.getName());
         stopLonghornPortForward(cluster.getId());
+        stopArgoCdPortForward(cluster.getId());
         try (KubernetesClient client = getClient(cluster)) {
             // 1. Delete workload & operator namespaces first
             for (String ns : List.of("databases", "cnpg-system", "monitoring", "cert-manager")) {
@@ -216,6 +231,9 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
 
             // 2. Tear down storage provider resources (Longhorn or Local Path Storage)
             teardownStorage(client, cluster);
+
+            // 2b. Clean up argocd-agent (and argocd namespace ONLY if installed by a8s-platform)
+            teardownArgoCd(client, cluster);
 
             // 3. Delete Cluster-scoped IngressClass
             try { client.network().v1().ingressClasses().withName("traefik").delete(); } catch (Exception ignored) {}
@@ -331,6 +349,11 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                         case "MongoOperator" -> deployMongoPsmdbOperator(client);
                         case "MySQLOperator" -> deployMysqlPxcOperator(client);
                         case "CassandraOperator" -> deployK8ssandraOperator(client);
+                        case "ArgoCD" -> {
+                            if (argoCdProperties.isBootstrapEnabled()) {
+                                deployArgoCdIfMissing(client, cluster);
+                            }
+                        }
                         default -> log.info("Handled component: {}", component.componentName());
                     }
                 }
@@ -2584,6 +2607,675 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                 log.info("Stopped Longhorn port-forward for cluster {}", clusterId);
             } catch (Exception ignored) {}
         }
+    }
+
+    @Override
+    public ArgoCdPortForwardInfo startArgoCdPortForward(ClusterAggregate cluster) {
+        UUID clusterId = cluster.getId();
+        ArgoCdPortForwardInfo existing = activeArgoCdInfos.get(clusterId);
+        if (existing != null && activeArgoCdHandles.containsKey(clusterId)) {
+            return existing;
+        }
+
+        String adminPassword = readArgoCdInitialAdminPassword(cluster);
+        int localPort = findAvailablePort();
+        String kubectlCmd = "kubectl -n argocd port-forward svc/argocd-server " + localPort + ":443";
+
+        String kubeconfig = cluster.getKubeconfigEncrypted();
+        if (kubeconfig != null && !kubeconfig.isBlank()) {
+            String url = "https://localhost:" + localPort;
+            KubernetesClient client = new KubernetesClientBuilder()
+                    .withConfig(Config.fromKubeconfig(kubeconfig))
+                    .build();
+            try {
+                LocalPortForward portForward = client.services()
+                        .inNamespace("argocd")
+                        .withName("argocd-server")
+                        .portForward(443, localPort);
+                AutoCloseable handle = () -> {
+                    try { portForward.close(); } catch (Exception ignored) {}
+                    try { client.close(); } catch (Exception ignored) {}
+                };
+                activeArgoCdHandles.put(clusterId, handle);
+                ArgoCdPortForwardInfo info = new ArgoCdPortForwardInfo(
+                        clusterId, true, localPort, url, "admin", adminPassword, kubectlCmd,
+                        "Port-forward active for local Argo CD UI (kubeconfig tunnel)."
+                );
+                activeArgoCdInfos.put(clusterId, info);
+                log.info("Started Argo CD port-forward for cluster '{}' at {}", cluster.getName(), url);
+                return info;
+            } catch (Exception ex) {
+                try { client.close(); } catch (Exception ignored) {}
+                throw new IllegalStateException("Failed to start Argo CD port-forward: " + ex.getMessage(), ex);
+            }
+        }
+
+        if (clusterId != null && agentProxyPort.isAgentConnected(clusterId)) {
+            String url = "http://localhost:" + localPort;
+            try {
+                HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", localPort), 0);
+                server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+                server.createContext("/", exchange -> {
+                    try {
+                        String rawUri = exchange.getRequestURI().getRawPath();
+                        String query = exchange.getRequestURI().getRawQuery();
+                        String fullUri = (rawUri == null || rawUri.isEmpty() ? "/" : rawUri)
+                                + (query != null ? "?" + query : "");
+                        String proxyPrefix = "/api/v1/namespaces/argocd/services/https:argocd-server:443/proxy";
+                        String k8sProxyPath = fullUri.startsWith(proxyPrefix) ? fullUri : (proxyPrefix + fullUri);
+
+                        String reqBody = null;
+                        try (InputStream is = exchange.getRequestBody()) {
+                            byte[] bytes = is.readAllBytes();
+                            if (bytes.length > 0) {
+                                reqBody = new String(bytes, StandardCharsets.UTF_8);
+                            }
+                        }
+                        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+                        String cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
+                        AgentProxyPort.K8sApiResponse resp = agentProxyPort.sendApiRequest(
+                                clusterId, exchange.getRequestMethod(), k8sProxyPath, reqBody, contentType, cookieHeader
+                        );
+
+                        // SPA fallback: Argo CD returns 404 on browser refresh of client-side routes (/applications, /settings, /login)
+                        // when Accept doesn't include text/html; serve root index.html so React Router handles the route.
+                        if (resp.statusCode() == 404
+                                && "GET".equalsIgnoreCase(exchange.getRequestMethod())
+                                && rawUri != null
+                                && !rawUri.startsWith("/api/")
+                                && !rawUri.startsWith("/assets/")
+                                && !rawUri.contains(".")) {
+                            resp = agentProxyPort.sendApiRequest(
+                                    clusterId, "GET", proxyPrefix + "/", null, null, cookieHeader
+                            );
+                        }
+
+                        String upstreamCt = resp.contentType() != null && !resp.contentType().isBlank()
+                                ? resp.contentType()
+                                : null;
+                        boolean isBinary = upstreamCt != null && (upstreamCt.startsWith("image/")
+                                || upstreamCt.startsWith("font/")
+                                || upstreamCt.contains("octet-stream")
+                                || upstreamCt.contains("wasm"));
+
+                        byte[] respBytes;
+                        String resolvedContentType;
+                        if (isBinary && resp.rawBody() != null && resp.rawBody().length > 0) {
+                            respBytes = resp.rawBody();
+                            resolvedContentType = upstreamCt;
+                        } else {
+                            String respBody = resp.body() != null ? resp.body() : "";
+                            String trimmedLower = respBody.trim().toLowerCase(Locale.ROOT);
+                            boolean isHtml = trimmedLower.startsWith("<!doctype html") || trimmedLower.startsWith("<html");
+                            resolvedContentType = isHtml
+                                    ? "text/html; charset=utf-8"
+                                    : (upstreamCt != null
+                                            ? upstreamCt
+                                            : (rawUri != null && rawUri.startsWith("/api/")
+                                                    ? "application/json; charset=utf-8"
+                                                    : guessContentType(rawUri)));
+                            if (isHtml || respBody.contains(proxyPrefix)) {
+                                respBody = respBody.replace(proxyPrefix, "");
+                            }
+                            respBytes = respBody.getBytes(StandardCharsets.UTF_8);
+                            if (rawUri != null && rawUri.startsWith("/api/v1/session") && resp.statusCode() == 200) {
+                                int tokenIdx = respBody.indexOf("\"token\":\"");
+                                if (tokenIdx >= 0) {
+                                    int start = tokenIdx + 9;
+                                    int end = respBody.indexOf('"', start);
+                                    if (end > start) {
+                                        String jwt = respBody.substring(start, end);
+                                        exchange.getResponseHeaders().add("Set-Cookie", "argocd.token=" + jwt + "; Path=/; SameSite=Lax");
+                                    }
+                                }
+                            }
+                        }
+
+                        exchange.getResponseHeaders().set("Content-Type", resolvedContentType);
+                        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+                        int status = resp.statusCode() > 0 ? resp.statusCode() : 200;
+                        if (respBytes.length == 0) {
+                            exchange.sendResponseHeaders(status, -1);
+                        } else {
+                            exchange.sendResponseHeaders(status, respBytes.length);
+                            try (OutputStream os = exchange.getResponseBody()) {
+                                os.write(respBytes);
+                            }
+                        }
+                    } catch (Exception ex) {
+                        byte[] err = ("Argo CD proxy error: " + ex.getMessage()).getBytes(StandardCharsets.UTF_8);
+                        try {
+                            exchange.sendResponseHeaders(502, err.length);
+                            try (OutputStream os = exchange.getResponseBody()) { os.write(err); }
+                        } catch (Exception ignored) {}
+                    } finally {
+                        exchange.close();
+                    }
+                });
+                server.start();
+                AutoCloseable handle = () -> server.stop(0);
+                activeArgoCdHandles.put(clusterId, handle);
+                ArgoCdPortForwardInfo info = new ArgoCdPortForwardInfo(
+                        clusterId, true, localPort, url, "admin", adminPassword, kubectlCmd,
+                        "Local Argo CD UI proxy started at " + url + " (username: admin)."
+                );
+                activeArgoCdInfos.put(clusterId, info);
+                log.info("Started Argo CD agent HTTP proxy for cluster '{}' at {}", cluster.getName(), url);
+                return info;
+            } catch (Exception ex) {
+                throw new IllegalStateException("Failed to start Argo CD agent proxy: " + ex.getMessage(), ex);
+            }
+        }
+
+        throw new IllegalStateException("Cluster is neither connected via kubeconfig nor via an active agent.");
+    }
+
+    @Override
+    public void stopArgoCdPortForward(UUID clusterId) {
+        if (clusterId == null) return;
+        activeArgoCdInfos.remove(clusterId);
+        AutoCloseable handle = activeArgoCdHandles.remove(clusterId);
+        if (handle != null) {
+            try {
+                handle.close();
+                log.info("Stopped Argo CD port-forward for cluster {}", clusterId);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private String readArgoCdInitialAdminPassword(ClusterAggregate cluster) {
+        try (KubernetesClient client = getClient(cluster)) {
+            Secret secret = client.secrets().inNamespace("argocd")
+                    .withName("argocd-initial-admin-secret")
+                    .get();
+            if (secret != null && secret.getData() != null && secret.getData().get("password") != null) {
+                byte[] decoded = Base64.getDecoder().decode(secret.getData().get("password"));
+                return new String(decoded, StandardCharsets.UTF_8).trim();
+            }
+        } catch (Exception ex) {
+            log.warn("Could not read argocd-initial-admin-secret on cluster '{}': {}", cluster.getName(), ex.getMessage());
+        }
+        return null;
+    }
+
+    private void inspectArgoCd(KubernetesClient client, List<ComponentInspectionResult> results) {
+        try {
+            if (isArgoCdInstalled(client)) {
+                results.add(new ComponentInspectionResult(
+                        "ArgoCD",
+                        ComponentState.COMPATIBLE,
+                        argoCdProperties.getVersion(),
+                        argoCdProperties.getVersion(),
+                        "Argo CD already installed in namespace 'argocd'. Skipping install."
+                ));
+            } else {
+                results.add(new ComponentInspectionResult(
+                        "ArgoCD",
+                        ComponentState.MISSING,
+                        "None",
+                        argoCdProperties.getVersion(),
+                        "Argo CD not found. Will install into 'argocd' namespace (Kubespray argocd_enabled: true parity)."
+                ));
+            }
+        } catch (Exception e) {
+            results.add(new ComponentInspectionResult(
+                    "ArgoCD",
+                    ComponentState.MISSING,
+                    "None",
+                    argoCdProperties.getVersion(),
+                    "Argo CD check skipped; will install if missing: " + e.getMessage()
+            ));
+        }
+    }
+
+    private boolean isArgoCdInstalled(KubernetesClient client) {
+        try {
+            var crd = client.apiextensions().v1().customResourceDefinitions()
+                    .withName("applications.argoproj.io").get();
+            if (crd == null) {
+                return false;
+            }
+            var controllerSts = client.apps().statefulSets().inNamespace("argocd")
+                    .withName("argocd-application-controller").get();
+            var repoServerDep = client.apps().deployments().inNamespace("argocd")
+                    .withName("argocd-repo-server").get();
+            return controllerSts != null || repoServerDep != null;
+        } catch (Exception ex) {
+            log.debug("Argo CD existence check failed: {}", ex.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Stage 1: Idempotently installs Argo CD in namespace 'argocd' using the official upstream
+     * manifest (same approach as Kubespray's argocd_enabled: true addon). Skips if already present.
+     */
+    private void deployArgoCdIfMissing(KubernetesClient client, ClusterAggregate cluster) {
+        if (isArgoCdInstalled(client)) {
+            log.info("Argo CD is already installed in namespace 'argocd' on cluster '{}'. Skipping bootstrap install.", cluster.getName());
+            return;
+        }
+
+        String version = (argoCdProperties.getVersion() != null && !argoCdProperties.getVersion().isBlank())
+                ? argoCdProperties.getVersion().trim()
+                : "v2.12.6";
+        String manifestUrl = String.format(argoCdProperties.getManifestUrlTemplate(), version);
+        log.info("Installing Argo CD {} into namespace 'argocd' on cluster '{}' from {} (Kubespray argocd_enabled: true parity)...",
+                version, cluster.getName(), manifestUrl);
+
+        try {
+            if (client.namespaces().withName("argocd").get() == null) {
+                Namespace argocdNs = new NamespaceBuilder()
+                        .withNewMetadata()
+                        .withName("argocd")
+                        .addToLabels("a8s.istad.co/installed-argocd", "true")
+                        .addToLabels("app.kubernetes.io/part-of", "a8s-platform")
+                        .endMetadata()
+                        .build();
+                client.namespaces().resource(argocdNs).create();
+                log.info("Created namespace 'argocd' on cluster '{}'.", cluster.getName());
+            }
+
+            try (InputStream manifestStream = URI.create(manifestUrl).toURL().openStream()) {
+                client.load(manifestStream).inNamespace("argocd").forceConflicts().serverSideApply();
+            }
+            log.info("Argo CD {} installed successfully in namespace 'argocd' on cluster '{}'.", version, cluster.getName());
+        } catch (Exception ex) {
+            log.error("Failed to install Argo CD {} on cluster '{}': {}", version, cluster.getName(), ex.getMessage(), ex);
+        }
+    }
+
+    private void teardownArgoCd(KubernetesClient client, ClusterAggregate cluster) {
+        try {
+            removeArgoCdAgentResources(client);
+            deleteHubNamespace(cluster);
+            Namespace ns = client.namespaces().withName("argocd").get();
+            if (ns != null && ns.getMetadata() != null && ns.getMetadata().getLabels() != null
+                    && "true".equalsIgnoreCase(ns.getMetadata().getLabels().get("a8s.istad.co/installed-argocd"))) {
+                client.namespaces().withName("argocd").delete();
+                log.info("Deleted a8s-managed namespace 'argocd' on cluster '{}'.", cluster.getName());
+            }
+        } catch (Exception ex) {
+            log.warn("Failed tearing down Argo CD resources on cluster '{}': {}", cluster.getName(), ex.getMessage());
+        }
+    }
+
+    /**
+     * Stage 2: Deploys argocd-agent (spoke) into namespace 'argocd' so the private cluster
+     * dials outbound over gRPC (:443) to the central Argo CD Principal hub.
+     */
+    @Override
+    public ArgoCdAgentStatusInfo connectArgoCdAgent(ClusterAggregate cluster) {
+        String principalAddr = argoCdProperties.getAgentPrincipalAddr();
+        String agentMode = argoCdProperties.getAgentMode() != null ? argoCdProperties.getAgentMode() : "managed";
+
+        try (KubernetesClient client = getClient(cluster)) {
+            if (!isArgoCdInstalled(client)) {
+                return new ArgoCdAgentStatusInfo(
+                        cluster.getId(), false, false, false, "NOT_CONNECTED",
+                        principalAddr, agentMode,
+                        "Argo CD is not installed in namespace 'argocd' yet. Run Stage 1 cluster bootstrap first."
+                );
+            }
+
+            String[] hostPort = splitHostPort(principalAddr, "443");
+            String principalHost = hostPort[0];
+            String principalPort = hostPort[1];
+
+            // 1. ServiceAccount
+            ServiceAccount sa = new ServiceAccountBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent-agent")
+                    .withNamespace("argocd")
+                    .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                    .endMetadata()
+                    .build();
+            client.serviceAccounts().inNamespace("argocd").resource(sa).forceConflicts().serverSideApply();
+
+            // 2. ClusterRole + ClusterRoleBinding
+            ClusterRole cr = new ClusterRoleBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent-agent")
+                    .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                    .endMetadata()
+                    .addNewRule()
+                    .addToApiGroups("argoproj.io")
+                    .addToResources("applications", "appprojects", "applicationsets")
+                    .addToVerbs("get", "list", "watch", "create", "update", "patch", "delete")
+                    .endRule()
+                    .addNewRule()
+                    .addToApiGroups("")
+                    .addToResources("secrets", "configmaps", "namespaces", "events")
+                    .addToVerbs("get", "list", "watch", "create", "update", "patch", "delete")
+                    .endRule()
+                    .build();
+            client.rbac().clusterRoles().resource(cr).forceConflicts().serverSideApply();
+
+            ClusterRoleBinding crb = new ClusterRoleBindingBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent-agent")
+                    .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                    .endMetadata()
+                    .withNewRoleRef()
+                    .withApiGroup("rbac.authorization.k8s.io")
+                    .withKind("ClusterRole")
+                    .withName("argocd-agent-agent")
+                    .endRoleRef()
+                    .addNewSubject()
+                    .withKind("ServiceAccount")
+                    .withName("argocd-agent-agent")
+                    .withNamespace("argocd")
+                    .endSubject()
+                    .build();
+            client.rbac().clusterRoleBindings().resource(crb).forceConflicts().serverSideApply();
+
+            // 3. Provision mTLS client certificate (from vm1 argocd/argocd-agent-ca) + hub namespace cluster-<uuid>
+            String agentIdentity = "cluster-" + cluster.getId();
+            String authMethod = argoCdProperties.getAgentAuthMethod() != null ? argoCdProperties.getAgentAuthMethod() : "mtls";
+            if ("mtls".equalsIgnoreCase(authMethod)) {
+                provisionHubNamespaceAndClientCert(client, agentIdentity);
+            } else {
+                String credsValue = argoCdProperties.getAgentAuthCredentials();
+                if (credsValue == null || credsValue.isBlank()) {
+                    credsValue = agentIdentity + ":" + (cluster.getAgentToken() != null ? cluster.getAgentToken() : cluster.getId());
+                }
+                Secret credsSecret = new SecretBuilder()
+                        .withNewMetadata()
+                        .withName("argocd-agent-credentials")
+                        .withNamespace("argocd")
+                        .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                        .endMetadata()
+                        .withStringData(Map.of("credentials", credsValue))
+                        .build();
+                client.secrets().inNamespace("argocd").resource(credsSecret).forceConflicts().serverSideApply();
+            }
+
+            // 4. argocd-agent Deployment (spoke dialing outbound to central principal)
+            List<String> args = new ArrayList<>();
+            args.add("agent");
+            args.add("--server-address=" + principalHost);
+            args.add("--server-port=" + principalPort);
+            args.add("--agent-mode=" + agentMode);
+            args.add("--namespace=argocd");
+            if ("mtls".equalsIgnoreCase(authMethod)) {
+                args.add("--creds=mtls:any");
+            } else {
+                args.add("--creds=" + authMethod + ":/app/config/creds/credentials");
+            }
+            if (argoCdProperties.isAgentInsecureTls()) {
+                args.add("--insecure-tls");
+            }
+            args.add("--log-level=info");
+
+            Map<String, String> labels = Map.of(
+                    "app.kubernetes.io/name", "argocd-agent",
+                    "app.kubernetes.io/part-of", "argocd-agent"
+            );
+
+            var containerBuilder = new ContainerBuilder()
+                    .withName("argocd-agent")
+                    .withImage(argoCdProperties.getAgentImage())
+                    .withArgs(args)
+                    .addNewEnv().withName("ARGOCD_AGENT_CLUSTER_NAME").withValue(agentIdentity).endEnv();
+
+            var podSpecBuilder = new PodSpecBuilder()
+                    .withServiceAccountName("argocd-agent-agent");
+
+            if (!"mtls".equalsIgnoreCase(authMethod)) {
+                containerBuilder.addNewVolumeMount()
+                        .withName("agent-creds")
+                        .withMountPath("/app/config/creds")
+                        .withReadOnly(true)
+                        .endVolumeMount();
+                podSpecBuilder.addNewVolume()
+                        .withName("agent-creds")
+                        .withNewSecret().withSecretName("argocd-agent-credentials").endSecret()
+                        .endVolume();
+            }
+
+            podSpecBuilder.withContainers(containerBuilder.build());
+
+            Deployment agentDep = new DeploymentBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent")
+                    .withNamespace("argocd")
+                    .withLabels(labels)
+                    .endMetadata()
+                    .withNewSpec()
+                    .withReplicas(1)
+                    .withNewSelector().withMatchLabels(labels).endSelector()
+                    .withNewTemplate()
+                    .withNewMetadata()
+                    .withLabels(labels)
+                    .addToAnnotations("a8s.istad.co/restarted-at", java.time.Instant.now().toString())
+                    .endMetadata()
+                    .withSpec(podSpecBuilder.build())
+                    .endTemplate()
+                    .endSpec()
+                    .build();
+
+            client.apps().deployments().inNamespace("argocd").resource(agentDep).forceConflicts().serverSideApply();
+            log.info("Deployed argocd-agent (id={}, auth={}, mode={}) in namespace 'argocd' on cluster '{}' targeting principal {}:{}",
+                    agentIdentity, authMethod, agentMode, cluster.getName(), principalHost, principalPort);
+
+            // Wait briefly (up to ~15s) for the argocd-agent pod to become ready so 1 click returns CONNECTED
+            ArgoCdAgentStatusInfo statusInfo = getArgoCdAgentStatus(cluster);
+            for (int i = 0; i < 8 && !"CONNECTED".equals(statusInfo.status()); i++) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                statusInfo = getArgoCdAgentStatus(cluster);
+            }
+            return statusInfo;
+        } catch (Exception ex) {
+            log.error("Failed to deploy argocd-agent on cluster '{}': {}", cluster.getName(), ex.getMessage(), ex);
+            return new ArgoCdAgentStatusInfo(
+                    cluster.getId(), true, false, false, "FAILED",
+                    principalAddr, agentMode,
+                    "Failed to connect argocd-agent: " + ex.getMessage()
+            );
+        }
+    }
+
+    @Override
+    public ArgoCdAgentStatusInfo getArgoCdAgentStatus(ClusterAggregate cluster) {
+        String principalAddr = argoCdProperties.getAgentPrincipalAddr();
+        String agentMode = argoCdProperties.getAgentMode() != null ? argoCdProperties.getAgentMode() : "managed";
+
+        try (KubernetesClient client = getClient(cluster)) {
+            boolean argocdInstalled = isArgoCdInstalled(client);
+            Deployment dep = client.apps().deployments().inNamespace("argocd").withName("argocd-agent").get();
+            if (dep == null) {
+                return new ArgoCdAgentStatusInfo(
+                        cluster.getId(), argocdInstalled, false, false, "NOT_CONNECTED",
+                        principalAddr, agentMode,
+                        argocdInstalled
+                                ? "Argo CD is installed. Ready to connect to Central Argo CD Hub."
+                                : "Argo CD is not installed yet."
+                );
+            }
+            int ready = dep.getStatus() != null && dep.getStatus().getReadyReplicas() != null
+                    ? dep.getStatus().getReadyReplicas()
+                    : 0;
+            boolean agentReady = ready > 0;
+            String status = agentReady ? "CONNECTED" : "CONNECTING";
+            String msg = agentReady
+                    ? "argocd-agent is running and connected to " + principalAddr
+                    : "argocd-agent deployed; waiting for pod readiness to connect to " + principalAddr;
+            return new ArgoCdAgentStatusInfo(
+                    cluster.getId(), argocdInstalled, true, agentReady, status,
+                    principalAddr, agentMode, msg
+            );
+        } catch (Exception ex) {
+            log.warn("Failed checking argocd-agent status on cluster '{}': {}", cluster.getName(), ex.getMessage());
+            return new ArgoCdAgentStatusInfo(
+                    cluster.getId(), false, false, false, "NOT_CONNECTED",
+                    principalAddr, agentMode,
+                    "Unable to inspect cluster: " + ex.getMessage()
+            );
+        }
+    }
+
+    @Override
+    public ArgoCdAgentStatusInfo disconnectArgoCdAgent(ClusterAggregate cluster) {
+        String principalAddr = argoCdProperties.getAgentPrincipalAddr();
+        String agentMode = argoCdProperties.getAgentMode() != null ? argoCdProperties.getAgentMode() : "managed";
+
+        try (KubernetesClient client = getClient(cluster)) {
+            removeArgoCdAgentResources(client);
+            deleteHubNamespace(cluster);
+            boolean argocdInstalled = isArgoCdInstalled(client);
+            log.info("Disconnected argocd-agent from cluster '{}'.", cluster.getName());
+            return new ArgoCdAgentStatusInfo(
+                    cluster.getId(), argocdInstalled, false, false, "NOT_CONNECTED",
+                    principalAddr, agentMode,
+                    "argocd-agent disconnected from Central Argo CD Hub."
+            );
+        } catch (Exception ex) {
+            log.warn("Failed disconnecting argocd-agent from cluster '{}': {}", cluster.getName(), ex.getMessage());
+            return new ArgoCdAgentStatusInfo(
+                    cluster.getId(), false, false, false, "FAILED",
+                    principalAddr, agentMode,
+                    "Disconnect failed: " + ex.getMessage()
+            );
+        }
+    }
+
+    private void removeArgoCdAgentResources(KubernetesClient client) {
+        try { client.apps().deployments().inNamespace("argocd").withName("argocd-agent").delete(); } catch (Exception ignored) {}
+        try { client.secrets().inNamespace("argocd").withName("argocd-agent-client-tls").delete(); } catch (Exception ignored) {}
+        try { client.secrets().inNamespace("argocd").withName("argocd-agent-credentials").delete(); } catch (Exception ignored) {}
+        try { client.serviceAccounts().inNamespace("argocd").withName("argocd-agent-agent").delete(); } catch (Exception ignored) {}
+        try { client.rbac().clusterRoleBindings().withName("argocd-agent-agent").delete(); } catch (Exception ignored) {}
+        try { client.rbac().clusterRoles().withName("argocd-agent-agent").delete(); } catch (Exception ignored) {}
+    }
+
+    /**
+     * Connects to the central Argo CD hub cluster (via ARGOCD_HUB_KUBECONFIG_PATH in local dev,
+     * or in-cluster ServiceAccount in production), reads argocd/argocd-agent-ca, creates the
+     * matching cluster-<uuid> hub namespace, signs an mTLS client cert, and pushes
+     * Secret/argocd-agent-client-tls into the spoke cluster.
+     */
+    private void provisionHubNamespaceAndClientCert(KubernetesClient spokeClient, String agentIdentity) throws Exception {
+        try (KubernetesClient hubClient = buildHubKubernetesClient()) {
+            Secret caSecret = hubClient.secrets().inNamespace("argocd").withName("argocd-agent-ca").get();
+            if (caSecret == null || caSecret.getData() == null
+                    || caSecret.getData().get("tls.crt") == null
+                    || caSecret.getData().get("tls.key") == null) {
+                throw new IllegalStateException("Central hub secret 'argocd/argocd-agent-ca' not found or missing tls.crt/tls.key.");
+            }
+
+            String caCertPem = new String(Base64.getDecoder().decode(caSecret.getData().get("tls.crt")), StandardCharsets.UTF_8);
+            String caKeyPem = new String(Base64.getDecoder().decode(caSecret.getData().get("tls.key")), StandardCharsets.UTF_8);
+
+            // Ensure matching cluster-<uuid> namespace exists on central hub
+            if (hubClient.namespaces().withName(agentIdentity).get() == null) {
+                Namespace hubNs = new NamespaceBuilder()
+                        .withNewMetadata()
+                        .withName(agentIdentity)
+                        .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                        .addToLabels("a8s.istad.co/managed-by", "a8s-cluster")
+                        .endMetadata()
+                        .build();
+                hubClient.namespaces().resource(hubNs).create();
+                log.info("Created central hub namespace '{}' for argocd-agent spoke.", agentIdentity);
+            }
+
+            // Ensure Argo CD cluster Secret exists in vm1's 'argocd' namespace so principal & Central UI map this agent
+            Secret hubClusterSecret = new SecretBuilder()
+                    .withNewMetadata()
+                    .withName(agentIdentity)
+                    .withNamespace("argocd")
+                    .addToLabels("argocd.argoproj.io/secret-type", "cluster")
+                    .addToLabels("argocd-agent.argoproj-labs.io/agent-name", agentIdentity)
+                    .addToLabels("a8s.istad.co/managed-by", "a8s-cluster")
+                    .endMetadata()
+                    .withType("Opaque")
+                    .withStringData(Map.of(
+                            "name", agentIdentity,
+                            "server", "https://argocd-agent-resource-proxy:9090?agentName=" + agentIdentity,
+                            "config", "{\"tlsClientConfig\":{\"insecure\":true}}"
+                    ))
+                    .build();
+            hubClient.secrets().inNamespace("argocd").resource(hubClusterSecret).forceConflicts().serverSideApply();
+            log.info("Registered Argo CD cluster Secret 'argocd/{}' on central hub.", agentIdentity);
+
+            // Sign spoke client certificate with CN=cluster-<uuid>
+            ArgoCdClientCertSigner.SignedClientCert signed = ArgoCdClientCertSigner.issueClientCert(
+                    agentIdentity, caCertPem, caKeyPem
+            );
+
+            // Push Secret/argocd-agent-client-tls into the private spoke cluster via a8s-agent
+            Secret clientTlsSecret = new SecretBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent-client-tls")
+                    .withNamespace("argocd")
+                    .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                    .endMetadata()
+                    .withType("kubernetes.io/tls")
+                    .withStringData(Map.of(
+                            "tls.crt", signed.certPem(),
+                            "tls.key", signed.keyPem()
+                    ))
+                    .build();
+            spokeClient.secrets().inNamespace("argocd").resource(clientTlsSecret).forceConflicts().serverSideApply();
+            log.info("Issued and applied mTLS Secret 'argocd/argocd-agent-client-tls' (CN={}) on spoke cluster.", agentIdentity);
+        }
+    }
+
+    private KubernetesClient buildHubKubernetesClient() throws Exception {
+        String hubPath = argoCdProperties.getHubKubeconfigPath();
+        if (hubPath != null && !hubPath.isBlank()) {
+            Path p = Path.of(hubPath.trim());
+            if (!Files.exists(p)) {
+                throw new IllegalStateException("ARGOCD_HUB_KUBECONFIG_PATH does not exist: " + p);
+            }
+            String kubeconfigYaml = Files.readString(p, StandardCharsets.UTF_8);
+            return new KubernetesClientBuilder()
+                    .withConfig(Config.fromKubeconfig(kubeconfigYaml))
+                    .build();
+        }
+        // Production in-cluster ServiceAccount fallback (a8s-cluster running inside the central hub cluster)
+        return new KubernetesClientBuilder().build();
+    }
+
+    private void deleteHubNamespace(ClusterAggregate cluster) {
+        if (cluster == null || cluster.getId() == null) {
+            return;
+        }
+        String agentIdentity = "cluster-" + cluster.getId();
+        try (KubernetesClient hubClient = buildHubKubernetesClient()) {
+            try {
+                if (hubClient.secrets().inNamespace("argocd").withName(agentIdentity).get() != null) {
+                    hubClient.secrets().inNamespace("argocd").withName(agentIdentity).delete();
+                    log.info("Deleted Argo CD cluster Secret 'argocd/{}' on central hub.", agentIdentity);
+                }
+            } catch (Exception ex) {
+                log.warn("Could not delete Argo CD cluster Secret 'argocd/{}' on vm1: {}", agentIdentity, ex.getMessage());
+            }
+            Namespace hubNs = hubClient.namespaces().withName(agentIdentity).get();
+            if (hubNs != null) {
+                hubClient.namespaces().withName(agentIdentity).delete();
+                log.info("Deleted central hub namespace '{}' on vm1 for cluster '{}'.", agentIdentity, cluster.getName());
+            }
+        } catch (Exception ex) {
+            log.warn("Could not delete central hub namespace '{}' on vm1: {}", agentIdentity, ex.getMessage());
+        }
+    }
+
+    private String[] splitHostPort(String address, String defaultPort) {
+        if (address == null || address.isBlank()) {
+            return new String[]{"argocd-principal.seang.shop", defaultPort};
+        }
+        String cleaned = address.trim().replaceFirst("^https?://", "").replaceAll("/.*$", "");
+        int idx = cleaned.lastIndexOf(':');
+        if (idx > 0 && idx < cleaned.length() - 1) {
+            return new String[]{cleaned.substring(0, idx), cleaned.substring(idx + 1)};
+        }
+        return new String[]{cleaned, defaultPort};
     }
 
     private int findAvailablePort() {

@@ -1,0 +1,99 @@
+server:
+  port: 9991
+  forward-headers-strategy: framework
+
+spring:
+  application:
+    name: admin-bff
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:qwer}
+  session:
+    timeout: 12h
+    redis:
+      namespace: a8s:session:admin
+  cloud:
+    gateway:
+      httpclient:
+        connect-timeout: 5000
+        response-timeout: 30s
+        pool:
+          type: ELASTIC
+          max-idle-time: 2500ms
+          max-life-time: 10000ms
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+              lower-case-service-id: true
+
+          httpclient:
+            connect-timeout: 5000
+            response-timeout: 30s
+            pool:
+              type: ELASTIC
+              max-idle-time: 2500ms
+              max-life-time: 10000ms
+            websocket:
+              max-frame-payload-length: 10485760
+
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin Access-Control-Request-Headers
+            - SaveSession
+            - TokenRelay=
+
+          routes:
+            # Route Admin API calls from Next.js dashboard to the Gateway Server with TokenRelay
+            - id: admin-gateway-api-route
+              uri: lb://gateway-server
+              predicates:
+                - Path=/api/v1/**, /api/backups/**
+              filters:
+                - TokenRelay=
+
+            # Proxy all Admin Dashboard Web UI traffic to Next.js upstream
+            - id: admin-dashboard-ui-route
+              uri: ${ADMIN_UI_URI:https://internal-admin.seang.shop}
+              predicates:
+                - Path=/**
+              filters:
+                - SetRequestHeader=X-BFF-Secret, ${ADMIN_UI_INTERNAL_SECRET:a8s_admin_bff_7f9e4c2a1b8d6e3f5a0c9b4d2e1f8a7c}
+
+  security:
+    oauth2:
+      client:
+        provider:
+          itp-adminbff:
+            issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
+            user-info-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}/userinfo
+        registration:
+          itp-adminbff:
+            provider: itp-adminbff
+            client-id: itp-adminbff
+            client-secret: qwerqwer
+            redirect-uri: "${ADMIN_BFF_REDIRECT_URI:{baseUrl}/login/oauth2/code/{registrationId}}"
+            authorization-grant-type:
+              - authorization_code
+            scope:
+              - openid
+              - profile
+              - email
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
+
+eureka:
+  instance:
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info"

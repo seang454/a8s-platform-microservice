@@ -54,6 +54,10 @@ subprojects {
     }
 
     dependencies {
+
+        // Config Client used to communication with config server to load applicaiton
+//        implementation 'org.springframework.cloud:spring-cloud-starter-config'
+
         // Base starter for all modules
         implementation 'org.springframework.boot:spring-boot-starter'
 

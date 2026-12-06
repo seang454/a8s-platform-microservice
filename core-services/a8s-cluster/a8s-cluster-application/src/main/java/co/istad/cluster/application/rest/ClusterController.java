@@ -1,5 +1,7 @@
 package co.istad.cluster.application.rest;
 
+import co.istad.a8scommonsecurity.util.PlanEntitlementGuard;
+import co.istad.a8scommonsecurity.util.TenantSecurityUtils;
 import co.istad.cluster.application.agent.AgentManifestRenderer;
 import co.istad.cluster.application.agent.AgentSessionRegistry;
 import co.istad.cluster.application.agent.AgentWebSocketHandler;
@@ -10,6 +12,8 @@ import co.istad.cluster.application.dto.ClusterResponse;
 import co.istad.cluster.application.dto.CreateAgentClusterRequest;
 import co.istad.cluster.application.dto.CreateClusterRequest;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
+import co.istad.cluster.service.dto.ArgoCdAgentStatusInfo;
+import co.istad.cluster.service.dto.ArgoCdPortForwardInfo;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.LonghornPortForwardInfo;
 import co.istad.cluster.service.port.input.CreateClusterUseCase;
@@ -17,14 +21,18 @@ import co.istad.cluster.service.port.input.DeleteClusterUseCase;
 import co.istad.cluster.service.port.input.GetClusterUseCase;
 import co.istad.cluster.service.port.input.RebootstrapClusterUseCase;
 import co.istad.cluster.service.port.output.ClusterBootstrapPort;
+import co.istad.cluster.service.port.output.ClusterRepositoryPort;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -41,23 +49,74 @@ public class ClusterController {
     private final AgentProperties agentProperties;
     private final AgentSessionRegistry agentSessionRegistry;
     private final AgentWebSocketHandler agentWebSocketHandler;
+    private final ClusterRepositoryPort clusterRepositoryPort;
+    private final PlanEntitlementGuard planEntitlementGuard;
 
     @Autowired(required = false)
     private ClusterBootstrapPort clusterBootstrapPort;
 
     @GetMapping
-    public ResponseEntity<List<ClusterResponse>> getAllClusters() {
-        List<ClusterResponse> responses = getClusterUseCase.getAllClusters()
+    public ResponseEntity<List<ClusterResponse>> getAllClusters(
+            @RequestParam(value = "includeManaged", defaultValue = "false") boolean includeManaged,
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "sort", required = false, defaultValue = "createdAt,desc") String sort,
+            @RequestParam(value = "page", required = false) Integer page,
+            @RequestParam(value = "size", required = false) Integer size,
+            Authentication authentication
+    ) {
+        UUID callerUserId = resolveCallerUserId(authentication);
+        String callerPlanTier = includeManaged ? planEntitlementGuard.getPlanTier(authentication) : "FREE";
+        boolean isAdmin = TenantSecurityUtils.isAdmin(authentication);
+        boolean isPaidPlan = "PLUS".equalsIgnoreCase(callerPlanTier)
+                || "PRO".equalsIgnoreCase(callerPlanTier)
+                || "PREMIUM".equalsIgnoreCase(callerPlanTier);
+
+        Comparator<ClusterAggregate> comparator = "name,asc".equalsIgnoreCase(sort)
+                ? Comparator.comparing(c -> c.getName() != null ? c.getName().toLowerCase() : "")
+                : "createdAt,asc".equalsIgnoreCase(sort)
+                ? Comparator.comparing(ClusterAggregate::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                : Comparator.comparing(ClusterAggregate::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()));
+
+        List<ClusterAggregate> filtered = getClusterUseCase.getAllClusters()
                 .stream()
+                .filter(cluster -> {
+                    boolean isManaged = "MANAGED".equalsIgnoreCase(cluster.getOwnershipType());
+                    if (isManaged) {
+                        if (!includeManaged) return false;
+                        if (isAdmin) return true;
+                        String tag = cluster.getPlanTierTag() != null ? cluster.getPlanTierTag().trim().toUpperCase() : "ALL";
+                        if ("SHARED".equals(tag)) return !isPaidPlan;
+                        if ("PAID".equals(tag)) return isPaidPlan;
+                        if ("SELL".equals(tag)) return false; // Reserved for dedicated purchase, excluded from shared pool
+                        return true; // ALL
+                    }
+                    return callerUserId != null && callerUserId.equals(cluster.getWorkspaceId());
+                })
+                .filter(cluster -> status == null || status.isBlank()
+                        || (cluster.getStatus() != null && status.equalsIgnoreCase(cluster.getStatus().name())))
+                .sorted(comparator)
+                .toList();
+
+        int total = filtered.size();
+        List<ClusterResponse> responses = ((page != null && size != null && page >= 0 && size > 0)
+                ? filtered.stream().skip((long) page * size).limit(size)
+                : filtered.stream())
                 .map(ClusterResponse::from)
                 .collect(Collectors.toList());
-        return ResponseEntity.ok(responses);
+        return ResponseEntity.ok()
+                .header("X-Total-Count", String.valueOf(total))
+                .body(responses);
     }
 
     @PostMapping
-    public ResponseEntity<ClusterResponse> createCluster(@Valid @RequestBody CreateClusterRequest request) {
+    public ResponseEntity<ClusterResponse> createCluster(
+            @Valid @RequestBody CreateClusterRequest request,
+            Authentication authentication
+    ) {
+        UUID callerUserId = resolveCallerUserId(authentication);
+        UUID ownerWorkspaceId = callerUserId != null ? callerUserId : request.workspaceId();
         CreateClusterUseCase.CreateClusterCommand command = new CreateClusterUseCase.CreateClusterCommand(
-                request.workspaceId(),
+                ownerWorkspaceId,
                 request.name(),
                 request.provider(),
                 request.environment(),
@@ -71,9 +130,14 @@ public class ClusterController {
     }
 
     @PostMapping("/agent-token")
-    public ResponseEntity<AgentClusterResponse> createAgentCluster(@Valid @RequestBody CreateAgentClusterRequest request) {
+    public ResponseEntity<AgentClusterResponse> createAgentCluster(
+            @Valid @RequestBody CreateAgentClusterRequest request,
+            Authentication authentication
+    ) {
+        UUID callerUserId = resolveCallerUserId(authentication);
+        UUID ownerWorkspaceId = callerUserId != null ? callerUserId : request.workspaceId();
         CreateClusterUseCase.CreateAgentClusterCommand command = new CreateClusterUseCase.CreateAgentClusterCommand(
-                request.workspaceId(),
+                ownerWorkspaceId,
                 request.name(),
                 request.provider(),
                 request.environment(),
@@ -95,6 +159,7 @@ public class ClusterController {
                 aggregate.getDefaultIngressDomain(),
                 aggregate.getStorageProvider() != null ? aggregate.getStorageProvider().name() : null,
                 aggregate.getConnectionMode(),
+                aggregate.getOwnershipType() != null ? aggregate.getOwnershipType() : "BYOC",
                 aggregate.getAgentToken(),
                 installCommand,
                 manifestUrl
@@ -105,6 +170,12 @@ public class ClusterController {
     public ResponseEntity<String> getInstallAgentManifest(@RequestParam("token") String token) {
         return getClusterUseCase.getClusterByAgentToken(token)
                 .map(cluster -> {
+                    if (agentSessionRegistry.isConnected(cluster.getId())) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .contentType(MediaType.TEXT_PLAIN)
+                                .body("Error: Agent token for cluster '" + cluster.getName()
+                                        + "' is already in use by an active cluster. Generate a new cluster token to attach another Kubernetes cluster.\n");
+                    }
                     String yaml = AgentManifestRenderer.render(
                             cluster,
                             agentProperties.getWsUrl(),
@@ -121,9 +192,12 @@ public class ClusterController {
     }
 
     @PostMapping("/{id}/bootstrap")
-    public ResponseEntity<AgentStatusResponse> startAgentBootstrap(@PathVariable UUID id) {
+    public ResponseEntity<AgentStatusResponse> startAgentBootstrap(@PathVariable UUID id, Authentication authentication) {
         return getClusterUseCase.getClusterById(id)
                 .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, true)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).<AgentStatusResponse>build();
+                    }
                     boolean dispatched = agentWebSocketHandler.triggerBootstrap(id);
                     if (!dispatched) {
                         return ResponseEntity.status(HttpStatus.CONFLICT).body(new AgentStatusResponse(
@@ -150,42 +224,72 @@ public class ClusterController {
     }
 
     @GetMapping("/{id}/agent-status")
-    public ResponseEntity<AgentStatusResponse> getAgentStatus(@PathVariable UUID id) {
+    public ResponseEntity<AgentStatusResponse> getAgentStatus(@PathVariable UUID id, Authentication authentication) {
         return getClusterUseCase.getClusterById(id)
-                .map(cluster -> ResponseEntity.ok(new AgentStatusResponse(
-                        cluster.getId(),
-                        cluster.getName(),
-                        cluster.getStatus() != null ? cluster.getStatus().name() : "UNKNOWN",
-                        agentSessionRegistry.isConnected(cluster.getId()),
-                        cluster.getApiServerEndpoint(),
-                        cluster.getDefaultIngressDomain(),
-                        agentSessionRegistry.getLogs(cluster.getId())
-                )))
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, false)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).<AgentStatusResponse>build();
+                    }
+                    return ResponseEntity.ok(new AgentStatusResponse(
+                            cluster.getId(),
+                            cluster.getName(),
+                            cluster.getStatus() != null ? cluster.getStatus().name() : "UNKNOWN",
+                            agentSessionRegistry.isConnected(cluster.getId()),
+                            cluster.getApiServerEndpoint(),
+                            cluster.getDefaultIngressDomain(),
+                            agentSessionRegistry.getLogs(cluster.getId())
+                    ));
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 
     @PostMapping("/{id}/rebootstrap")
-    public ResponseEntity<ClusterCompatibilityReport> rebootstrapCluster(@PathVariable UUID id) {
+    public ResponseEntity<ClusterCompatibilityReport> rebootstrapCluster(@PathVariable UUID id, Authentication authentication) {
+        ClusterAggregate cluster = getClusterUseCase.getClusterById(id).orElse(null);
+        if (cluster == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!canAccessCluster(cluster, authentication, true)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         ClusterCompatibilityReport report = rebootstrapClusterUseCase.rebootstrapCluster(id);
         return ResponseEntity.ok(report);
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteCluster(@PathVariable UUID id) {
+    public ResponseEntity<Void> deleteCluster(@PathVariable UUID id, Authentication authentication) {
+        ClusterAggregate cluster = getClusterUseCase.getClusterById(id).orElse(null);
+        if (cluster == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!canAccessCluster(cluster, authentication, true)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         deleteClusterUseCase.deleteCluster(id);
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ClusterResponse> getClusterById(@PathVariable UUID id) {
+    public ResponseEntity<ClusterResponse> getClusterById(@PathVariable UUID id, Authentication authentication) {
         return getClusterUseCase.getClusterById(id)
-                .map(ClusterResponse::from)
-                .map(ResponseEntity::ok)
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, false)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).<ClusterResponse>build();
+                    }
+                    return ResponseEntity.ok(ClusterResponse.from(cluster));
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 
     @GetMapping("/workspace/{workspaceId}")
-    public ResponseEntity<List<ClusterResponse>> getClustersByWorkspaceId(@PathVariable UUID workspaceId) {
+    public ResponseEntity<List<ClusterResponse>> getClustersByWorkspaceId(
+            @PathVariable UUID workspaceId,
+            Authentication authentication
+    ) {
+        UUID callerUserId = resolveCallerUserId(authentication);
+        if (!isAdmin(authentication) && (callerUserId == null || !callerUserId.equals(workspaceId))) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         List<ClusterResponse> responses = getClusterUseCase.getClustersByWorkspaceId(workspaceId)
                 .stream()
                 .map(ClusterResponse::from)
@@ -194,13 +298,16 @@ public class ClusterController {
     }
 
     @PostMapping("/{id}/longhorn-port-forward")
-    public ResponseEntity<?> startLonghornPortForward(@PathVariable UUID id) {
+    public ResponseEntity<?> startLonghornPortForward(@PathVariable UUID id, Authentication authentication) {
         if (clusterBootstrapPort == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
         }
         return getClusterUseCase.getClusterById(id)
                 .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, true)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
                     LonghornPortForwardInfo info = clusterBootstrapPort.startLonghornPortForward(cluster);
                     return ResponseEntity.ok((Object) info);
                 })
@@ -208,10 +315,157 @@ public class ClusterController {
     }
 
     @DeleteMapping("/{id}/longhorn-port-forward")
-    public ResponseEntity<Void> stopLonghornPortForward(@PathVariable UUID id) {
+    public ResponseEntity<Void> stopLonghornPortForward(@PathVariable UUID id, Authentication authentication) {
+        ClusterAggregate cluster = getClusterUseCase.getClusterById(id).orElse(null);
+        if (cluster == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!canAccessCluster(cluster, authentication, true)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         if (clusterBootstrapPort != null) {
             clusterBootstrapPort.stopLonghornPortForward(id);
         }
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/argocd-port-forward")
+    public ResponseEntity<?> startArgoCdPortForward(@PathVariable UUID id, Authentication authentication) {
+        if (clusterBootstrapPort == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
+        }
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, true)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
+                    ArgoCdPortForwardInfo info = clusterBootstrapPort.startArgoCdPortForward(cluster);
+                    return ResponseEntity.ok((Object) info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @DeleteMapping("/{id}/argocd-port-forward")
+    public ResponseEntity<Void> stopArgoCdPortForward(@PathVariable UUID id, Authentication authentication) {
+        ClusterAggregate cluster = getClusterUseCase.getClusterById(id).orElse(null);
+        if (cluster == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!canAccessCluster(cluster, authentication, true)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        if (clusterBootstrapPort != null) {
+            clusterBootstrapPort.stopArgoCdPortForward(id);
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/argocd-agent/connect")
+    public ResponseEntity<?> connectArgoCdAgent(@PathVariable UUID id, Authentication authentication) {
+        if (clusterBootstrapPort == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
+        }
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, true)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
+                    ArgoCdAgentStatusInfo info = clusterBootstrapPort.connectArgoCdAgent(cluster);
+                    cluster.setArgocdAgentStatus(info.status());
+                    if ("CONNECTED".equals(info.status()) || "CONNECTING".equals(info.status())) {
+                        cluster.setArgocdAgentConnectedAt(java.time.Instant.now());
+                    }
+                    clusterRepositoryPort.save(cluster);
+                    return ResponseEntity.ok((Object) info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/argocd-agent/status")
+    public ResponseEntity<?> getArgoCdAgentStatus(@PathVariable UUID id, Authentication authentication) {
+        if (clusterBootstrapPort == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
+        }
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, false)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
+                    ArgoCdAgentStatusInfo info = clusterBootstrapPort.getArgoCdAgentStatus(cluster);
+                    if (info.status() != null && !info.status().equals(cluster.getArgocdAgentStatus())) {
+                        cluster.setArgocdAgentStatus(info.status());
+                        if ("CONNECTED".equals(info.status()) && cluster.getArgocdAgentConnectedAt() == null) {
+                            cluster.setArgocdAgentConnectedAt(java.time.Instant.now());
+                        }
+                        clusterRepositoryPort.save(cluster);
+                    }
+                    return ResponseEntity.ok((Object) info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @DeleteMapping("/{id}/argocd-agent/disconnect")
+    public ResponseEntity<?> disconnectArgoCdAgent(@PathVariable UUID id, Authentication authentication) {
+        if (clusterBootstrapPort == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(java.util.Map.of("message", "Cluster bootstrap adapter is not configured."));
+        }
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> {
+                    if (!canAccessCluster(cluster, authentication, true)) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
+                    ArgoCdAgentStatusInfo info = clusterBootstrapPort.disconnectArgoCdAgent(cluster);
+                    cluster.setArgocdAgentStatus(info.status());
+                    cluster.setArgocdAgentConnectedAt(null);
+                    clusterRepositoryPort.save(cluster);
+                    return ResponseEntity.ok((Object) info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    private UUID resolveCallerUserId(Authentication authentication) {
+        if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
+            for (String claim : List.of("uuid", "userId", "sub")) {
+                String value = jwt.getClaimAsString(claim);
+                if (value != null && !value.isBlank()) {
+                    try {
+                        return UUID.fromString(value.trim());
+                    } catch (IllegalArgumentException ignored) {
+                        // Try next claim
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean isAdmin(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> {
+                    String role = a.getAuthority();
+                    return "ROLE_ADMIN".equalsIgnoreCase(role)
+                            || "ROLE_SUPER_ADMIN".equalsIgnoreCase(role)
+                            || "ADMIN".equalsIgnoreCase(role)
+                            || "SUPER_ADMIN".equalsIgnoreCase(role);
+                });
+    }
+
+    private boolean canAccessCluster(ClusterAggregate cluster, Authentication authentication, boolean requireWrite) {
+        if (isAdmin(authentication)) {
+            return true;
+        }
+        boolean isManaged = "MANAGED".equalsIgnoreCase(cluster.getOwnershipType());
+        if (isManaged) {
+            return !requireWrite;
+        }
+        UUID callerUserId = resolveCallerUserId(authentication);
+        return callerUserId != null && callerUserId.equals(cluster.getWorkspaceId());
     }
 }

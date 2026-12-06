@@ -49,12 +49,15 @@ message K8sApiRequest {
   string path = 3;
   string body = 4;
   string content_type = 5;
+  string cookie = 6;
 }
 
 message K8sApiResponse {
   string request_id = 1;
   int32 status_code = 2;
   string body = 3;
+  bytes raw_body = 4;
+  string content_type = 5;
 }
 
 message HelmCommand {

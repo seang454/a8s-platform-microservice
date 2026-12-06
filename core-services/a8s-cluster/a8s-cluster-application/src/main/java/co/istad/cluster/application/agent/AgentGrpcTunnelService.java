@@ -51,7 +51,10 @@ public class AgentGrpcTunnelService extends AgentTunnelServiceGrpc.AgentTunnelSe
                     }
                     case K8S_API_RESPONSE -> {
                         K8sApiResponse resp = message.getK8SApiResponse();
-                        sessionRegistry.resolveApiResponse(resp.getRequestId(), resp.getStatusCode(), resp.getBody());
+                        byte[] raw = resp.getRawBody().isEmpty() ? null : resp.getRawBody().toByteArray();
+                        sessionRegistry.resolveApiResponse(
+                                resp.getRequestId(), resp.getStatusCode(), resp.getBody(), raw, resp.getContentType()
+                        );
                     }
                     case HELM_COMMAND_RESULT -> {
                         HelmCommandResult res = message.getHelmCommandResult();

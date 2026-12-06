@@ -63,14 +63,28 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
         return repositoryPort.save(saved);
     }
 
+    private static final UUID PLATFORM_MANAGED_WORKSPACE_ID =
+            UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     @Override
     public ClusterAggregate createAgentCluster(CreateAgentClusterCommand command) {
+        return createAgentClusterWithOwnership(command, "BYOC");
+    }
+
+    @Override
+    public ClusterAggregate createManagedAgentCluster(CreateAgentClusterCommand command) {
+        return createAgentClusterWithOwnership(command, "MANAGED");
+    }
+
+    private ClusterAggregate createAgentClusterWithOwnership(CreateAgentClusterCommand command, String ownershipType) {
         String agentToken = "a8s_agt_"
                 + UUID.randomUUID().toString().replace("-", "")
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
 
+        UUID workspaceId = command.workspaceId() != null ? command.workspaceId() : PLATFORM_MANAGED_WORKSPACE_ID;
+
         ClusterAggregate cluster = ClusterAggregate.createPendingAgentCluster(
-                command.workspaceId(),
+                workspaceId,
                 command.name(),
                 command.provider(),
                 command.environment(),
@@ -78,13 +92,14 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
                 command.storageProvider(),
                 agentToken
         );
+        cluster.setOwnershipType(ownershipType);
 
         ClusterAggregate saved = repositoryPort.save(cluster);
         if (eventPublisherPort != null) {
             eventPublisherPort.publishClusterCreated(saved);
         }
-        log.info("Created pending AGENT cluster '{}' ({}) awaiting in-cluster agent connection",
-                saved.getName(), saved.getId());
+        log.info("Created pending {} AGENT cluster '{}' ({}) awaiting in-cluster agent connection",
+                ownershipType, saved.getName(), saved.getId());
         return saved;
     }
 

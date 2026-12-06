@@ -154,14 +154,20 @@ public class AgentGrpcClientRunner {
             case K8S_API_REQUEST -> Thread.startVirtualThread(() -> {
                 K8sApiRequest req = msg.getK8SApiRequest();
                 var res = commandExecutor.executeK8sApiRequest(
-                        req.getMethod(), req.getPath(), req.getBody(), req.getContentType()
+                        req.getMethod(), req.getPath(), req.getBody(), req.getContentType(), req.getCookie()
                 );
+                K8sApiResponse.Builder respBuilder = K8sApiResponse.newBuilder()
+                        .setRequestId(req.getRequestId())
+                        .setStatusCode(res.statusCode())
+                        .setBody(res.body() != null ? res.body() : "");
+                if (res.rawBody() != null && res.rawBody().length > 0) {
+                    respBuilder.setRawBody(com.google.protobuf.ByteString.copyFrom(res.rawBody()));
+                }
+                if (res.contentType() != null && !res.contentType().isBlank()) {
+                    respBuilder.setContentType(res.contentType());
+                }
                 send(stream, AgentMessage.newBuilder()
-                        .setK8SApiResponse(K8sApiResponse.newBuilder()
-                                .setRequestId(req.getRequestId())
-                                .setStatusCode(res.statusCode())
-                                .setBody(res.body())
-                                .build())
+                        .setK8SApiResponse(respBuilder.build())
                         .build());
             });
             case HELM_COMMAND -> Thread.startVirtualThread(() -> {
