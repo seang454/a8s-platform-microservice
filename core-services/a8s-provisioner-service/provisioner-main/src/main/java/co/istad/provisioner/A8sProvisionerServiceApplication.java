@@ -3,7 +3,7 @@ package co.istad.provisioner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
-@SpringBootApplication
+@SpringBootApplication(scanBasePackages = {"co.istad.provisioner", "co.istad.a8scommonsecurity"})
 public class A8sProvisionerServiceApplication {
 
 	public static void main(String[] args) {

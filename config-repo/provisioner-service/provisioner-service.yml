@@ -1,0 +1,75 @@
+server:
+  port: 20277
+
+spring:
+  application:
+    name: provisioner-service
+
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:16851}/db_a8s_provisioner
+    username: ${DB_USERNAME:itpusr}
+    password: ${DB_PASSWORD:itp@168}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      pool-name: A8sProvisionerHikariPool
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
+    properties:
+      security.protocol: PLAINTEXT
+
+  cloud:
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092,localhost:29094,localhost:29096}
+          configuration:
+            security.protocol: PLAINTEXT
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${AUTH_SERVER_ISSUER_URI:https://auth.seang.shop}
+
+eureka:
+  instance:
+    instance-id: ${spring.application.name}:${server.port}
+    prefer-ip-address: true
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    root: info
+    co.istad: info
+    org.springframework.security: warn
+
+a8s:
+  provisioner:
+    engine: ${A8S_PROVISIONER_ENGINE:mock}
+    opentofu-binary: ${A8S_OPENTOFU_BINARY:tofu}
+    modules-dir: ${A8S_PROVISIONER_MODULES_DIR:infra-modules}
+    work-dir: ${A8S_PROVISIONER_WORK_DIR:${java.io.tmpdir}/a8s-provisioner}

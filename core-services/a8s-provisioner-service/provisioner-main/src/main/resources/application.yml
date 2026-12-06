@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: provisioner-service
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  config:
+    import:
+      - optional:file:${user.home}/.a8s/secrets.properties
+      - configserver:${CONFIG_SERVER_URL:http://localhost:8888}

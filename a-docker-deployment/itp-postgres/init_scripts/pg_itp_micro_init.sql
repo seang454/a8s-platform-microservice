@@ -15,6 +15,9 @@
 -- Cluster & Node Pool Management
 CREATE DATABASE db_a8s_cluster WITH OWNER = itpusr ENCODING = 'UTF8';
 
+-- Infrastructure Provisioner (On-Demand Cloud & On-Premise VM/K8s Provisioning)
+CREATE DATABASE db_a8s_provisioner WITH OWNER = itpusr ENCODING = 'UTF8';
+
 -- Workspaces & Environments (CQRS: Command & Query Separation)
 CREATE DATABASE db_a8s_workspace_command WITH OWNER = itpusr ENCODING = 'UTF8';
 CREATE DATABASE db_a8s_workspace_query WITH OWNER = itpusr ENCODING = 'UTF8';
@@ -57,6 +60,7 @@ CREATE DATABASE db_a8s_monitoring WITH OWNER = itpusr ENCODING = 'UTF8';
 -- Grant Global Privileges to itpusr
 -- --------------------------------------------------------------------
 GRANT ALL PRIVILEGES ON DATABASE db_a8s_cluster TO itpusr;
+GRANT ALL PRIVILEGES ON DATABASE db_a8s_provisioner TO itpusr;
 GRANT ALL PRIVILEGES ON DATABASE db_a8s_workspace_command TO itpusr;
 GRANT ALL PRIVILEGES ON DATABASE db_a8s_workspace_query TO itpusr;
 GRANT ALL PRIVILEGES ON DATABASE db_a8s_dbaas_command TO itpusr;

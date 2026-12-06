@@ -79,6 +79,15 @@ include 'core-services:a8s-git-integration-service:git-dataaccess'
 include 'core-services:a8s-git-integration-service:git-message'
 include 'core-services:a8s-git-integration-service:git-main'
 
+// a8s-provisioner-service (On-Demand Cloud & On-Premise VM/K8s Provisioning Engine)
+include 'core-services:a8s-provisioner-service:provisioner-domain:provisioner-domain-core'
+include 'core-services:a8s-provisioner-service:provisioner-domain:provisioner-application-service'
+include 'core-services:a8s-provisioner-service:provisioner-application'
+include 'core-services:a8s-provisioner-service:provisioner-infrastructure-opentofu'
+include 'core-services:a8s-provisioner-service:provisioner-dataaccess'
+include 'core-services:a8s-provisioner-service:provisioner-message'
+include 'core-services:a8s-provisioner-service:provisioner-main'
+
 // ==========================================
 // 4. DEVELOPER TOOLS (CANONICAL HEXAGONAL + ACL)
 // ==========================================
