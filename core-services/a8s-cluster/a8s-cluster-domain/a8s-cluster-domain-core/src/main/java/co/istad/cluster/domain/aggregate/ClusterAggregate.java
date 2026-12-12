@@ -200,6 +200,10 @@ public class ClusterAggregate extends AggregateRoot<UUID> {
         this.status = ClusterStatus.DEGRADED;
     }
 
+    public void markDeleting() {
+        this.status = ClusterStatus.DELETING;
+    }
+
     public void markDecommissioned() {
         this.status = ClusterStatus.DECOMMISSIONED;
     }

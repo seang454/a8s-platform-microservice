@@ -3,10 +3,14 @@ package co.istad.cluster.application.agent;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
 import co.istad.cluster.domain.enums.ClusterStatus;
 import co.istad.cluster.service.ClusterApplicationServiceImpl;
+import co.istad.cluster.service.dto.ArgoCdAgentStatusInfo;
+import co.istad.cluster.service.dto.ClusterAlertPayload;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.ClusterPreflightReport;
 import co.istad.cluster.service.port.input.GetClusterUseCase;
 import co.istad.cluster.service.port.output.ClusterBootstrapPort;
+import co.istad.cluster.service.port.output.ClusterEventPublisherPort;
+import co.istad.cluster.service.port.output.ClusterRepositoryPort;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -19,10 +23,12 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.net.URI;
-import java.util.LinkedHashMap;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 @RequiredArgsConstructor
@@ -34,8 +40,11 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private final GetClusterUseCase getClusterUseCase;
     private final ClusterApplicationServiceImpl clusterApplicationService;
     private final ClusterBootstrapPort clusterBootstrapPort;
+    private final ClusterRepositoryPort clusterRepositoryPort;
+    private final ClusterEventPublisherPort clusterEventPublisherPort;
     private final AgentSessionRegistry sessionRegistry;
     private final ObjectMapper objectMapper;
+    private final Set<UUID> inFlightBootstraps = ConcurrentHashMap.newKeySet();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
@@ -81,6 +90,17 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 String apiEndpoint = String.valueOf(msg.getOrDefault("apiServerEndpoint", "https://kubernetes.default.svc"));
                 clusterApplicationService.markAgentClusterConnected(clusterId, apiEndpoint);
                 sessionRegistry.appendLog(clusterId, "Handshake OK (Kubernetes " + k8sVersion + "). Ready for bootstrap.");
+
+                // Zero-touch auto-bootstrap for provisioned SELL clusters
+                getClusterUseCase.getClusterById(clusterId).ifPresent(cluster -> {
+                    boolean isSellCluster = "SELL".equalsIgnoreCase(cluster.getPlanTierTag());
+                    boolean needsBootstrap = cluster.getStatus() != ClusterStatus.ACTIVE
+                            && cluster.getStatus() != ClusterStatus.BOOTSTRAPPING;
+                    if (isSellCluster && needsBootstrap && inFlightBootstraps.add(clusterId)) {
+                        sessionRegistry.appendLog(clusterId, "Auto-bootstrap triggered for provisioned SELL cluster...");
+                        triggerBootstrap(cluster);
+                    }
+                });
             }
             case "BOOTSTRAP_LOG" -> {
                 String logLine = String.valueOf(msg.getOrDefault("message", ""));
@@ -133,16 +153,17 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     private void triggerBootstrap(ClusterAggregate cluster) {
         UUID clusterId = cluster.getId();
+        inFlightBootstraps.add(clusterId);
         clusterApplicationService.markAgentClusterBootstrapping(clusterId, cluster.getApiServerEndpoint());
         sessionRegistry.appendLog(clusterId, "Starting full Fabric8 bootstrap pipeline over agent WebSocket proxy...");
 
         Thread.startVirtualThread(() -> {
             try {
-                sessionRegistry.appendLog(clusterId, "[1/3] Running preflight sizing analysis...");
+                sessionRegistry.appendLog(clusterId, "[1/4] Running preflight sizing analysis...");
                 ClusterPreflightReport preflight = clusterBootstrapPort.runPreflightSizing(cluster);
                 sessionRegistry.appendLog(clusterId, "Preflight: " + preflight.summary());
 
-                sessionRegistry.appendLog(clusterId, "[2/3] Inspecting cluster compatibility...");
+                sessionRegistry.appendLog(clusterId, "[2/4] Inspecting cluster compatibility...");
                 ClusterCompatibilityReport compat = clusterBootstrapPort.inspectCompatibility(cluster);
                 if (compat.components() != null) {
                     compat.components().forEach(c ->
@@ -156,8 +177,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                     return;
                 }
 
-                sessionRegistry.appendLog(clusterId, "[3/3] Executing idempotent bootstrap (namespaces, identity, storage, telemetry shippers)...");
+                sessionRegistry.appendLog(clusterId, "[3/4] Executing idempotent bootstrap (namespaces, identity, storage, telemetry shippers)...");
                 boolean success = clusterBootstrapPort.executeIdempotentBootstrap(cluster, compat);
+                if (clusterBootstrapPort.isBootstrapCancelled(clusterId)) {
+                    sessionRegistry.appendLog(clusterId, "CANCELLED: Bootstrap aborted because cluster is being deleted.");
+                    return;
+                }
                 sessionRegistry.appendLog(
                         clusterId,
                         success
@@ -168,11 +193,46 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                         && cluster.getDefaultIngressDomain() != null && !cluster.getDefaultIngressDomain().isBlank()) {
                     sessionRegistry.appendLog(clusterId, "Longhorn UI URL: http://longhorn." + cluster.getDefaultIngressDomain());
                 }
-                clusterApplicationService.completeAgentBootstrap(clusterId, success);
+                ClusterAggregate updated = clusterApplicationService.completeAgentBootstrap(clusterId, success);
+                if (updated == null || updated.getStatus() == co.istad.cluster.domain.enums.ClusterStatus.DELETING) {
+                    return;
+                }
+
+                // [4/4] Auto-connect Argo CD Agent after bootstrap succeeds (graceful fallback if hub is unreachable)
+                if (success && !"CONNECTED".equalsIgnoreCase(cluster.getArgocdAgentStatus())) {
+                    try {
+                        sessionRegistry.appendLog(clusterId, "[4/4] Connecting Argo CD Agent automatically...");
+                        ArgoCdAgentStatusInfo argoInfo = clusterBootstrapPort.connectArgoCdAgent(cluster);
+                        getClusterUseCase.getClusterById(clusterId).ifPresent(fresh -> {
+                            fresh.setArgocdAgentStatus(argoInfo.status());
+                            if ("CONNECTED".equalsIgnoreCase(argoInfo.status()) || "CONNECTING".equalsIgnoreCase(argoInfo.status())) {
+                                fresh.setArgocdAgentConnectedAt(Instant.now());
+                            }
+                            clusterRepositoryPort.save(fresh);
+                        });
+                        sessionRegistry.appendLog(clusterId, "Argo CD Agent: " + argoInfo.status() + " (" + argoInfo.message() + ")");
+                    } catch (Exception argoEx) {
+                        log.warn("Auto-connect Argo CD Agent skipped/failed for cluster {} (cluster remains ACTIVE): {}", clusterId, argoEx.getMessage());
+                        sessionRegistry.appendLog(clusterId, "WARN: Auto-connect Argo CD Agent failed (" + argoEx.getMessage() + "). You can retry from Cluster Management.");
+                    }
+                }
             } catch (Exception ex) {
                 log.error("Full agent-proxy bootstrap failed for cluster {}: {}", clusterId, ex.getMessage(), ex);
                 sessionRegistry.appendLog(clusterId, "FAILED: " + ex.getMessage());
                 clusterApplicationService.completeAgentBootstrap(clusterId, false);
+                clusterEventPublisherPort.publishClusterAlertFired(new ClusterAlertPayload(
+                        cluster.getWorkspaceId(),
+                        clusterId,
+                        cluster.getName(),
+                        "SELL".equalsIgnoreCase(cluster.getPlanTierTag()) ? "PLATFORM" : "BYOC",
+                        "LIFECYCLE",
+                        "CRITICAL",
+                        "BOOTSTRAP_FAILED",
+                        "Cluster Bootstrap Failed",
+                        "Bootstrap pipeline failed for cluster '" + cluster.getName() + "': " + ex.getMessage()
+                ));
+            } finally {
+                inFlightBootstraps.remove(clusterId);
             }
         });
     }

@@ -5,5 +5,7 @@ public enum ClusterProvider {
     EKS,
     GKE,
     AKS,
-    K3S
+    K3S,
+    KUBEADM,
+    K8S
 }

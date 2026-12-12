@@ -70,6 +70,16 @@ logging:
 a8s:
   provisioner:
     engine: ${A8S_PROVISIONER_ENGINE:mock}
-    opentofu-binary: ${A8S_OPENTOFU_BINARY:tofu}
-    modules-dir: ${A8S_PROVISIONER_MODULES_DIR:infra-modules}
+    opentofu-binary: ${A8S_OPENTOFU_BINARY:C:/Users/M/AppData/Local/Microsoft/WinGet/Packages/OpenTofu.Tofu_Microsoft.Winget.Source_8wekyb3d8bbwe/tofu.exe}
     work-dir: ${A8S_PROVISIONER_WORK_DIR:${java.io.tmpdir}/a8s-provisioner}
+    kubespray-repo-dir: ${A8S_KUBESPRAY_REPO_DIR:core-services/a8s-provisioner-service/infra-kubespray}
+    ansible-runner-mode: ${A8S_ANSIBLE_RUNNER_MODE:DOCKER}
+    kubespray-docker-image: ${A8S_KUBESPRAY_DOCKER_IMAGE:a8s-kubespray-runner:latest}
+    secret-encryption-key: ${A8S_PROVISIONER_SECRET_KEY:a8s-dev-default-32byte-masterkey}
+    tf-backend-type: ${A8S_TF_BACKEND_TYPE:local}
+    tf-backend-gcs-bucket: ${A8S_TF_BACKEND_GCS_BUCKET:}
+    tf-backend-pg-conn-str: ${A8S_TF_BACKEND_PG_CONN_STR:}
+    etcd-s3-bucket: ${A8S_ETCD_S3_BUCKET:}
+    etcd-s3-endpoint: ${A8S_ETCD_S3_ENDPOINT:}
+    etcd-s3-access-key: ${A8S_ETCD_S3_ACCESS_KEY:}
+    etcd-s3-secret-key: ${A8S_ETCD_S3_SECRET_KEY:}

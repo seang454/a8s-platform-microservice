@@ -1,0 +1,34 @@
+---
+- name: Configure K3s Master Nodes
+  hosts: masters
+  become: yes
+  roles:
+    - k3s_master
+
+- name: Configure K3s Worker Nodes
+  hosts: workers
+  become: yes
+  gather_facts: no
+  pre_tasks:
+    - name: Check if worker node is accessible via SSH (including ProxyCommand)
+      ansible.builtin.wait_for_connection:
+        connect_timeout: 5
+        timeout: 15
+      register: host_reachable
+      ignore_unreachable: true
+      failed_when: false
+      changed_when: false
+
+    - name: Display message if worker is unreachable
+      ansible.builtin.debug:
+        msg: "Worker node {{ inventory_hostname }} is unreachable via SSH. Skipping..."
+      when: (host_reachable.unreachable | default(false)) or (host_reachable.failed | default(false))
+
+    - name: End host execution if unreachable
+      ansible.builtin.meta: end_host
+      when: (host_reachable.unreachable | default(false)) or (host_reachable.failed | default(false))
+
+    - name: Gather facts for reachable workers
+      ansible.builtin.setup:
+  roles:
+    - k3s_worker

@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-add-region-metro-and-zones
+      author: a8s-platform
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            columnExists:
+              tableName: infra_regions
+              columnName: metro_group
+      changes:
+        - addColumn:
+            tableName: infra_regions
+            columns:
+              - column:
+                  name: metro_group
+                  type: VARCHAR(64)
+              - column:
+                  name: zones
+                  type: JSONB

@@ -20,6 +20,7 @@ message AgentMessage {
     BootstrapLog bootstrap_log = 5;
     BootstrapResult bootstrap_result = 6;
     TeardownResult teardown_result = 7;
+    ExecOutput exec_output = 8;
   }
 }
 
@@ -30,6 +31,10 @@ message ServerMessage {
     HelmCommand helm_command = 3;
     BootstrapCommand bootstrap_command = 4;
     TeardownCommand teardown_command = 5;
+    ExecOpen exec_open = 6;
+    ExecInput exec_input = 7;
+    ExecResize exec_resize = 8;
+    ExecClose exec_close = 9;
   }
 }
 
@@ -103,4 +108,36 @@ message TeardownCommand {
 
 message TeardownResult {
   bool success = 1;
+}
+
+// ---- Interactive pod exec (bidirectional streaming over the existing tunnel) ----
+message ExecOpen {
+  string session_id = 1;
+  string namespace = 2;
+  string pod = 3;
+  string container = 4;
+  repeated string command = 5;
+  bool tty = 6;
+}
+
+message ExecInput {
+  string session_id = 1;
+  bytes data = 2;
+}
+
+message ExecResize {
+  string session_id = 1;
+  int32 cols = 2;
+  int32 rows = 3;
+}
+
+message ExecClose {
+  string session_id = 1;
+}
+
+message ExecOutput {
+  string session_id = 1;
+  bytes data = 2;
+  bool closed = 3;
+  string error = 4;
 }

@@ -1,0 +1,61 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-create-user-git-connections
+      author: a8s-platform
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            tableExists:
+              tableName: user_git_connections
+      changes:
+        - createTable:
+            tableName: user_git_connections
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: user_uuid
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: provider
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: installation_id
+                  type: VARCHAR(64)
+              - column:
+                  name: access_token
+                  type: TEXT
+              - column:
+                  name: refresh_token
+                  type: TEXT
+              - column:
+                  name: access_level
+                  type: VARCHAR(16)
+                  defaultValue: private
+                  constraints:
+                    nullable: false
+              - column:
+                  name: account_login
+                  type: VARCHAR(120)
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+        - addUniqueConstraint:
+            tableName: user_git_connections
+            columnNames: user_uuid, provider
+            constraintName: uq_user_git_connections_user_provider

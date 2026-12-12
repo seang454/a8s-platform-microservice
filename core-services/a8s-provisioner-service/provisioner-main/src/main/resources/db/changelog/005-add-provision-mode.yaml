@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-add-provision-mode
+      author: a8s-platform
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            columnExists:
+              tableName: provisioned_clusters
+              columnName: provision_mode
+      changes:
+        - addColumn:
+            tableName: provisioned_clusters
+            columns:
+              - column:
+                  name: provision_mode
+                  type: VARCHAR(32)
+                  defaultValue: MANAGED
+                  constraints:
+                    nullable: false

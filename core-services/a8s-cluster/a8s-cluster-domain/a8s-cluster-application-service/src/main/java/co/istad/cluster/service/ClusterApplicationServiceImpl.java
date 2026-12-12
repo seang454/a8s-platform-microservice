@@ -1,6 +1,7 @@
 package co.istad.cluster.service;
 
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
+import co.istad.cluster.domain.enums.ClusterStatus;
 import co.istad.cluster.service.dto.ClusterCompatibilityReport;
 import co.istad.cluster.service.dto.ClusterPreflightReport;
 import co.istad.cluster.service.port.input.CreateClusterUseCase;
@@ -128,7 +129,11 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
 
     public ClusterAggregate completeAgentBootstrap(UUID clusterId, boolean success) {
         ClusterAggregate cluster = repositoryPort.findById(clusterId)
-                .orElseThrow(() -> new IllegalArgumentException("Cluster not found with ID: " + clusterId));
+                .orElse(null);
+        if (cluster == null || cluster.getStatus() == ClusterStatus.DELETING || cluster.getStatus() == ClusterStatus.DECOMMISSIONED) {
+            log.info("Skipping completeAgentBootstrap for cluster {} because it is already deleting/deleted.", clusterId);
+            return cluster;
+        }
         if (success) {
             if (argoCdClusterRegistrationPort != null) {
                 try {
@@ -163,37 +168,58 @@ public class ClusterApplicationServiceImpl implements CreateClusterUseCase, GetC
         ClusterAggregate cluster = repositoryPort.findById(clusterId)
                 .orElseThrow(() -> new IllegalArgumentException("Cluster not found with ID: " + clusterId));
 
-        log.info("Deleting cluster '{}' ({}) from database and scheduling asynchronous teardown...", cluster.getName(), clusterId);
+        log.info("Marking cluster '{}' ({}) as DELETING, cancelling any active bootstrap, and running ordered teardown...", cluster.getName(), clusterId);
 
-        // 1. Delete from database immediately and mark decommissioned so HTTP DELETE returns right away
-        cluster.markDecommissioned();
-        repositoryPort.deleteById(clusterId);
+        // 1. Mark DELETING in DB so UI keeps showing teardown status until cleanup completes
+        cluster.markDeleting();
+        repositoryPort.save(cluster);
 
-        // 2. Perform ArgoCD unregister and resource teardown asynchronously in a background virtual thread
-        //    to avoid gateway response timeouts (HTTP 504 / CircuitBreaker fallback)
+        // 2. Cancel any in-flight bootstrap pipeline so it stops creating resources immediately
+        if (clusterBootstrapPort != null) {
+            clusterBootstrapPort.cancelBootstrap(clusterId);
+        }
+
+        // 3. Perform ArgoCD unregister + ordered Kubernetes teardown, then delete DB record once clean
+        java.util.function.Consumer<String> agentLog = msg -> {
+            if (clusterAgentPort != null && msg != null) {
+                clusterAgentPort.appendLog(clusterId, msg);
+            }
+        };
+        agentLog.accept("Starting cluster deletion & teardown for '" + cluster.getName() + "'...");
         Thread.ofVirtual().name("cluster-teardown-" + clusterId).start(() -> {
             try {
-                if (argoCdClusterRegistrationPort != null) {
-                    argoCdClusterRegistrationPort.unregisterClusterFromArgoCd(cluster);
-                }
-            } catch (Exception ex) {
-                log.warn("Best-effort ArgoCD unregister failed for cluster {}: {}", clusterId, ex.getMessage());
-            }
-
-            try {
-                if ("AGENT".equalsIgnoreCase(cluster.getConnectionMode())) {
-                    if (clusterBootstrapPort != null) {
-                        clusterBootstrapPort.teardownBootstrappedResources(cluster);
-                    } else if (clusterAgentPort != null) {
-                        boolean sent = clusterAgentPort.dispatchTeardown(clusterId);
-                        log.info("Teardown command dispatched to agent for cluster {}: {}", clusterId, sent);
+                try {
+                    if (argoCdClusterRegistrationPort != null) {
+                        agentLog.accept("[1/3] Unregistering cluster from Argo CD...");
+                        argoCdClusterRegistrationPort.unregisterClusterFromArgoCd(cluster);
                     }
-                } else if (clusterBootstrapPort != null && cluster.getKubeconfigEncrypted() != null
-                        && !cluster.getKubeconfigEncrypted().isBlank()) {
-                    clusterBootstrapPort.teardownBootstrappedResources(cluster);
+                } catch (Exception ex) {
+                    log.warn("Best-effort ArgoCD unregister failed for cluster {}: {}", clusterId, ex.getMessage());
+                    agentLog.accept("WARN: Argo CD unregister skipped (" + ex.getMessage() + ")");
                 }
-            } catch (Exception ex) {
-                log.warn("Best-effort teardown failed for cluster {}: {}", clusterId, ex.getMessage());
+
+                try {
+                    if ("AGENT".equalsIgnoreCase(cluster.getConnectionMode())) {
+                        if (clusterBootstrapPort != null) {
+                            clusterBootstrapPort.teardownBootstrappedResources(cluster, agentLog);
+                        } else if (clusterAgentPort != null) {
+                            boolean sent = clusterAgentPort.dispatchTeardown(clusterId);
+                            log.info("Teardown command dispatched to agent for cluster {}: {}", clusterId, sent);
+                            agentLog.accept("Dispatched teardown command to agent (" + sent + ").");
+                        }
+                    } else if (clusterBootstrapPort != null && cluster.getKubeconfigEncrypted() != null
+                            && !cluster.getKubeconfigEncrypted().isBlank()) {
+                        clusterBootstrapPort.teardownBootstrappedResources(cluster, agentLog);
+                    }
+                } catch (Exception ex) {
+                    log.warn("Best-effort teardown failed for cluster {}: {}", clusterId, ex.getMessage());
+                    agentLog.accept("WARN: Teardown encountered an error (" + ex.getMessage() + ")");
+                }
+            } finally {
+                agentLog.accept("Cluster teardown finished. Removing cluster record...");
+                cluster.markDecommissioned();
+                repositoryPort.deleteById(clusterId);
+                log.info("Cluster '{}' ({}) teardown finished and removed from database.", cluster.getName(), clusterId);
             }
         });
     }

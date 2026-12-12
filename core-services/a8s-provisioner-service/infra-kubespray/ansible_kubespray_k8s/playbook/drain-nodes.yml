@@ -1,0 +1,46 @@
+---
+# =============================================================================
+# Zero-Downtime Rolling Node Cordon & Drain Playbook
+# Gracefully evicts workloads (respecting PodDisruptionBudgets) before removing
+# or upgrading nodes during cluster scale-down / rolling upgrade.
+#
+# Usage:
+#   ansible-playbook -b -i inventory.ini drain-nodes.yml -e '{"drain_nodes":["worker03"]}'
+# =============================================================================
+- name: Gracefully cordon and drain target nodes before removal
+  hosts: kube_control_plane[0]:masters[0]
+  become: true
+  gather_facts: false
+  vars:
+    drain_nodes: []
+    drain_timeout: "180s"
+  tasks:
+    - name: Check if K3s kubeconfig exists
+      ansible.builtin.stat:
+        path: /etc/rancher/k3s/k3s.yaml
+      register: k3s_kubeconfig
+
+    - name: Select kubectl & kubeconfig
+      ansible.builtin.set_fact:
+        effective_kubeconfig: "{{ '/etc/rancher/k3s/k3s.yaml' if k3s_kubeconfig.stat.exists else '/etc/kubernetes/admin.conf' }}"
+        effective_kubectl: "{{ '/usr/local/bin/kubectl' if k3s_kubeconfig.stat.exists else 'kubectl' }}"
+
+    - name: Cordon target nodes
+      ansible.builtin.command:
+        cmd: "{{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} cordon {{ item }}"
+      loop: "{{ drain_nodes }}"
+      ignore_errors: true
+
+    - name: Drain target nodes gracefully (respecting PodDisruptionBudgets)
+      ansible.builtin.command:
+        cmd: >-
+          {{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} drain {{ item }}
+          --ignore-daemonsets --delete-emptydir-data --grace-period=30 --timeout={{ drain_timeout }}
+      loop: "{{ drain_nodes }}"
+      ignore_errors: true
+
+    - name: Delete drained node objects cleanly from API server
+      ansible.builtin.command:
+        cmd: "{{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} delete node {{ item }} --ignore-not-found"
+      loop: "{{ drain_nodes }}"
+      ignore_errors: true

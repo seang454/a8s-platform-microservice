@@ -1,0 +1,37 @@
+# =============================================================================
+# WireGuard Full-Mesh Configuration for {{ inventory_hostname }}
+# Cloud Provider: {{ cloud | default('hybrid') | upper }}
+# WireGuard Address: {{ wireguard_ip }}/{{ wireguard_mask | default(24) }}
+# =============================================================================
+
+[Interface]
+Address = {{ wireguard_ip }}/{{ wireguard_mask | default(24) }}
+ListenPort = {{ wireguard_port | default(51820) }}
+PrivateKey = {{ wireguard_private_key }}
+
+{% for peer in groups['wireguard'] %}
+{% if peer != inventory_hostname and hostvars[peer]['wireguard_public_key'] is defined %}
+# -----------------------------------------------------------------------------
+# Peer: {{ peer }} [{{ hostvars[peer]['cloud'] | default('hybrid') | upper }}] - WireGuard IP: {{ hostvars[peer]['wireguard_ip'] }}
+# -----------------------------------------------------------------------------
+[Peer]
+PublicKey = {{ hostvars[peer]['wireguard_public_key'] }}
+{% if wireguard_preshared_key is defined and (wireguard_preshared_key | trim | length > 0) %}
+PresharedKey = {{ wireguard_preshared_key | trim }}
+{% endif %}
+{% set peer_pub = hostvars[peer]['wireguard_endpoint'] | default('') %}
+{% set peer_priv = hostvars[peer]['private_ip'] | default('') %}
+{% set peer_nat = hostvars[peer]['behind_nat'] | default(false) | bool %}
+{% set same_cloud = (hostvars[peer]['cloud'] | default('')) == (cloud | default('')) and ((cloud | default('')) != '') %}
+{% if same_cloud and (cloud | default('') == 'gcp') and (peer_priv | length > 0) %}
+Endpoint = {{ peer_priv }}:{{ hostvars[peer]['wireguard_port'] | default(51820) }}
+{% elif not peer_nat and (peer_pub | length > 0) %}
+Endpoint = {{ peer_pub }}:{{ hostvars[peer]['wireguard_port'] | default(51820) }}
+{% elif same_cloud and (peer_priv | length > 0) %}
+Endpoint = {{ peer_priv }}:{{ hostvars[peer]['wireguard_port'] | default(51820) }}
+{% endif %}
+AllowedIPs = {{ hostvars[peer]['wireguard_ip'] }}/32
+PersistentKeepalive = {{ wireguard_persistent_keepalive | default(25) }}
+
+{% endif %}
+{% endfor %}

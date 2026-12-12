@@ -16,6 +16,7 @@ public class AgentWebSocketConfig implements WebSocketConfigurer {
     private static final int MAX_WS_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB
 
     private final AgentWebSocketHandler agentWebSocketHandler;
+    private final K8sExecWebSocketHandler k8sExecWebSocketHandler;
 
     @Bean
     public ServletServerContainerFactoryBean createWebSocketContainer() {
@@ -30,6 +31,10 @@ public class AgentWebSocketConfig implements WebSocketConfigurer {
         registry.addHandler(agentWebSocketHandler,
                         "/api/v1/clusters/agent/ws",
                         "/api/v1/agent/connect")
+                .setAllowedOriginPatterns("*");
+
+        // Browser-facing interactive pod exec (authenticated by a short-lived single-use ticket)
+        registry.addHandler(k8sExecWebSocketHandler, "/api/v1/clusters/exec/ws")
                 .setAllowedOriginPatterns("*");
     }
 }

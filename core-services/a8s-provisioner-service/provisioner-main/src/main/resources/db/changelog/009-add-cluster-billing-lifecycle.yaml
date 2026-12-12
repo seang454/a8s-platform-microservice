@@ -1,0 +1,21 @@
+databaseChangeLog:
+  - changeSet:
+      id: 009-add-cluster-billing-lifecycle
+      author: a8s-platform
+      changes:
+        - addColumn:
+            tableName: provisioned_clusters
+            columns:
+              - column:
+                  name: billing_status
+                  type: VARCHAR(32)
+                  defaultValue: ACTIVE
+              - column:
+                  name: paid_until
+                  type: TIMESTAMP
+              - column:
+                  name: archived_at
+                  type: TIMESTAMP
+              - column:
+                  name: archive_snapshot_ref
+                  type: VARCHAR(255)

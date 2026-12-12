@@ -21,6 +21,10 @@ public interface WorkspaceBillingFinOpsUseCase {
 
     Map<String, Object> approveEducationRequest(String requestId);
 
+    Map<String, Object> createClusterOrderKhqr(UUID userUuid, Map<String, Object> req);
+
+    Map<String, Object> checkClusterOrderPaymentStatus(UUID userUuid, String md5);
+
     record PendingEducationRequest(
             String requestId,
             UUID userUuid,

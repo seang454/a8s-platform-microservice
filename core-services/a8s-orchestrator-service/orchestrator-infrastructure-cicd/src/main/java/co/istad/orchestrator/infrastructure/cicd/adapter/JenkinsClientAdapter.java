@@ -1,0 +1,266 @@
+package co.istad.orchestrator.infrastructure.cicd.adapter;
+
+import co.istad.orchestrator.infrastructure.cicd.config.JenkinsProperties;
+import co.istad.orchestrator.service.port.output.JenkinsPipelinePort;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestTemplate;
+
+import javax.net.ssl.*;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
+import java.util.Base64;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+@Component
+@Slf4j
+public class JenkinsClientAdapter implements JenkinsPipelinePort {
+
+    private static final Pattern QUEUE_ITEM_PATTERN = Pattern.compile("/queue/item/(\\d+)");
+
+    private final JenkinsProperties properties;
+    private final RestTemplate restTemplate;
+
+    public JenkinsClientAdapter(JenkinsProperties properties) {
+        this.properties = properties;
+        this.restTemplate = createRestTemplate(properties.isBypassSslVerification());
+    }
+
+    @Override
+    public JenkinsTriggerResult triggerMicroservicesBuild(MicroservicesBuildRequest request) {
+        String jobName = StringUtils.hasText(properties.getMicroserviceJobName())
+                ? properties.getMicroserviceJobName().trim()
+                : "deploy-microservices";
+
+        if (!properties.isEnabled()) {
+            log.info("Jenkins integration is disabled; skipping trigger for job '{}'", jobName);
+            return new JenkinsTriggerResult(false, jobName, null, null, "Jenkins integration is disabled.");
+        }
+        if (!StringUtils.hasText(properties.getBaseUrl()) || !StringUtils.hasText(properties.getApiToken())) {
+            log.warn("Jenkins base-url or api-token is not configured; cannot trigger '{}'", jobName);
+            return new JenkinsTriggerResult(
+                    false,
+                    jobName,
+                    null,
+                    null,
+                    "Jenkins URL or API token is not configured (set JENKINS_URL, JENKINS_USERNAME, JENKINS_API_TOKEN)."
+            );
+        }
+
+        String baseUrl = properties.getBaseUrl().replaceAll("/+$", "");
+        String triggerUrl = baseUrl + "/job/" + jobName + "/buildWithParameters";
+
+        HttpHeaders headers = buildAuthHeaders();
+        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+        applyCsrfCrumbIfAvailable(baseUrl, headers);
+
+        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+        form.add("USER_ID", safe(request.userId()));
+        form.add("WORKSPACE_ID", safe(request.workspaceId()));
+        form.add("PROJECT_NAME", StringUtils.hasText(request.projectName()) ? request.projectName().trim() : "workspace-stack");
+        form.add("PLATFORM_DOMAIN", StringUtils.hasText(request.platformDomain())
+                ? request.platformDomain().trim()
+                : properties.getDefaultPlatformDomain());
+        form.add("GITOPS_BRANCH", StringUtils.hasText(request.gitopsBranch())
+                ? request.gitopsBranch().trim()
+                : properties.getGitopsBranch());
+        form.add("TARGET_CLUSTER", safe(request.targetCluster()));
+        form.add("SERVICES_JSON", StringUtils.hasText(request.servicesJson()) ? request.servicesJson() : "[]");
+        form.add("CHANGED_SERVICES", safe(request.changedServices()));
+        form.add("ENABLE_SONARQUBE_SCAN", String.valueOf(request.enableSonarQubeScan()));
+        form.add("UPLOAD_DEFECTDOJO", String.valueOf(request.uploadDefectDojo()));
+        form.add("ENABLE_GITOPS_UPDATE", "true");
+
+        try {
+            log.info("Triggering Jenkins job '{}' at {} (project='{}', targetCluster='{}')",
+                    jobName, triggerUrl, request.projectName(), request.targetCluster());
+            ResponseEntity<String> response = restTemplate.exchange(
+                    triggerUrl,
+                    HttpMethod.POST,
+                    new HttpEntity<>(form, headers),
+                    String.class
+            );
+
+            URI location = response.getHeaders().getLocation();
+            String queueUrl = location != null ? location.toString() : null;
+            Integer queueItemId = extractQueueItemId(queueUrl);
+
+            log.info("Jenkins job '{}' triggered: HTTP {}, queueUrl={}, queueItemId={}",
+                    jobName, response.getStatusCode().value(), queueUrl, queueItemId);
+            return new JenkinsTriggerResult(true, jobName, queueUrl, queueItemId, "Jenkins build queued.");
+        } catch (Exception ex) {
+            log.error("Failed to trigger Jenkins job '{}': {}", jobName, ex.getMessage());
+            throw new IllegalStateException("Failed to trigger Jenkins job '" + jobName + "': " + ex.getMessage(), ex);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public JenkinsLogChunk fetchProgressiveLogs(String jobName, Integer queueItemId, Integer buildNumber, long startOffset) {
+        String effectiveJob = StringUtils.hasText(jobName) ? jobName.trim() : properties.getMicroserviceJobName();
+        if (!properties.isEnabled() || !StringUtils.hasText(properties.getBaseUrl()) || !StringUtils.hasText(properties.getApiToken())) {
+            return new JenkinsLogChunk(buildNumber, "", startOffset, false, false, "NOT_CONFIGURED");
+        }
+
+        String baseUrl = properties.getBaseUrl().replaceAll("/+$", "");
+        HttpHeaders headers = buildAuthHeaders();
+        Integer resolvedBuild = buildNumber;
+
+        if (resolvedBuild == null && queueItemId != null) {
+            try {
+                String queueApiUrl = baseUrl + "/queue/item/" + queueItemId + "/api/json";
+                ResponseEntity<Map> queueResp = restTemplate.exchange(
+                        queueApiUrl, HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+                Map<String, Object> body = queueResp.getBody();
+                if (body != null) {
+                    if (Boolean.TRUE.equals(body.get("cancelled"))) {
+                        return new JenkinsLogChunk(null, "Jenkins build was cancelled while queued.\n", startOffset, false, false, "ABORTED");
+                    }
+                    Object executable = body.get("executable");
+                    if (executable instanceof Map<?, ?> execMap && execMap.get("number") instanceof Number num) {
+                        resolvedBuild = num.intValue();
+                    } else {
+                        String why = body.get("why") != null ? String.valueOf(body.get("why")) : "Waiting for an available Jenkins executor...";
+                        return new JenkinsLogChunk(null, "", startOffset, true, true, why);
+                    }
+                }
+            } catch (Exception ex) {
+                log.debug("Queue item {} lookup failed: {}", queueItemId, ex.getMessage());
+                return new JenkinsLogChunk(null, "", startOffset, true, true, "Waiting for Jenkins queue item...");
+            }
+        }
+
+        if (resolvedBuild == null) {
+            return new JenkinsLogChunk(null, "", startOffset, true, true, "Waiting for build number...");
+        }
+
+        try {
+            String logUrl = baseUrl + "/job/" + effectiveJob + "/" + resolvedBuild + "/logText/progressiveText?start=" + Math.max(0, startOffset);
+            ResponseEntity<String> logResp = restTemplate.exchange(
+                    logUrl, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+            String text = logResp.getBody() != null ? logResp.getBody() : "";
+            String textSizeHeader = logResp.getHeaders().getFirst("X-Text-Size");
+            long nextOffset = startOffset;
+            if (StringUtils.hasText(textSizeHeader)) {
+                try {
+                    nextOffset = Long.parseLong(textSizeHeader.trim());
+                } catch (NumberFormatException ignored) {
+                    nextOffset = startOffset + text.length();
+                }
+            }
+            boolean moreData = "true".equalsIgnoreCase(logResp.getHeaders().getFirst("X-More-Data"));
+
+            String result = null;
+            if (!moreData) {
+                try {
+                    String buildApiUrl = baseUrl + "/job/" + effectiveJob + "/" + resolvedBuild + "/api/json?tree=result,building";
+                    ResponseEntity<Map> buildResp = restTemplate.exchange(
+                            buildApiUrl, HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+                    Map<String, Object> buildBody = buildResp.getBody();
+                    if (buildBody != null && buildBody.get("result") != null) {
+                        result = String.valueOf(buildBody.get("result"));
+                    }
+                } catch (Exception ignored) {
+                    result = "UNKNOWN";
+                }
+            }
+
+            return new JenkinsLogChunk(resolvedBuild, text, nextOffset, moreData, false, result);
+        } catch (Exception ex) {
+            log.warn("Failed fetching Jenkins progressive logs for {}/{}: {}", effectiveJob, resolvedBuild, ex.getMessage());
+            return new JenkinsLogChunk(resolvedBuild, "", startOffset, false, false, "ERROR");
+        }
+    }
+
+    private HttpHeaders buildAuthHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        String raw = safe(properties.getUsername()) + ":" + safe(properties.getApiToken());
+        String encoded = Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+        headers.set(HttpHeaders.AUTHORIZATION, "Basic " + encoded);
+        return headers;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void applyCsrfCrumbIfAvailable(String baseUrl, HttpHeaders targetHeaders) {
+        try {
+            ResponseEntity<Map> crumbResp = restTemplate.exchange(
+                    baseUrl + "/crumbIssuer/api/json",
+                    HttpMethod.GET,
+                    new HttpEntity<>(buildAuthHeaders()),
+                    Map.class
+            );
+            Map<String, Object> body = crumbResp.getBody();
+            if (body != null && body.get("crumbRequestField") != null && body.get("crumb") != null) {
+                targetHeaders.set(String.valueOf(body.get("crumbRequestField")), String.valueOf(body.get("crumb")));
+            }
+        } catch (Exception ex) {
+            log.debug("Jenkins CSRF crumb not required or unavailable: {}", ex.getMessage());
+        }
+    }
+
+    private static Integer extractQueueItemId(String queueUrl) {
+        if (!StringUtils.hasText(queueUrl)) {
+            return null;
+        }
+        Matcher m = QUEUE_ITEM_PATTERN.matcher(queueUrl);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String safe(String value) {
+        return value != null ? value.trim() : "";
+    }
+
+    private static RestTemplate createRestTemplate(boolean bypassSsl) {
+        if (!bypassSsl) {
+            SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
+            f.setConnectTimeout(10_000);
+            f.setReadTimeout(30_000);
+            return new RestTemplate(f);
+        }
+        try {
+            TrustManager[] trustAll = new TrustManager[]{
+                    new X509TrustManager() {
+                        public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                        public void checkClientTrusted(X509Certificate[] certs, String authType) {}
+                        public void checkServerTrusted(X509Certificate[] certs, String authType) {}
+                    }
+            };
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(null, trustAll, new java.security.SecureRandom());
+            SSLSocketFactory socketFactory = sslContext.getSocketFactory();
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory() {
+                @Override
+                protected void prepareConnection(HttpURLConnection connection, String httpMethod) throws IOException {
+                    if (connection instanceof HttpsURLConnection https) {
+                        https.setSSLSocketFactory(socketFactory);
+                        https.setHostnameVerifier((hostname, session) -> true);
+                    }
+                    super.prepareConnection(connection, httpMethod);
+                }
+            };
+            factory.setConnectTimeout(10_000);
+            factory.setReadTimeout(30_000);
+            return new RestTemplate(factory);
+        } catch (Exception ex) {
+            return new RestTemplate();
+        }
+    }
+}

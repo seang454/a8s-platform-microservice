@@ -4,6 +4,7 @@ import co.istad.a8scommonsecurity.util.TenantSecurityUtils;
 import co.istad.a8scommonsecurity.util.WorkspaceOwnershipGuard;
 import co.istad.workspace.application.dto.CreateWorkspaceRequest;
 import co.istad.workspace.application.dto.WorkspaceResponse;
+import co.istad.workspace.application.service.WorkspaceBillingLifecycleService;
 import co.istad.workspace.domain.aggregate.WorkspaceAggregate;
 import co.istad.workspace.domain.enums.SubscriptionTier;
 import co.istad.workspace.service.port.input.CreateWorkspaceUseCase;
@@ -30,6 +31,7 @@ public class WorkspaceCommandController {
     private final GetWorkspaceUseCase getWorkspaceUseCase;
     private final WorkspaceOwnershipGuard workspaceOwnershipGuard;
     private final WorkspaceTeamPort workspaceTeamPort;
+    private final WorkspaceBillingLifecycleService billingLifecycleService;
 
     @PostMapping
     public ResponseEntity<WorkspaceResponse> createWorkspace(
@@ -179,15 +181,27 @@ public class WorkspaceCommandController {
     }
 
     @GetMapping("/entitlements")
-    public ResponseEntity<Map<String, Object>> getEntitlements() {
-        return ResponseEntity.ok(Map.of(
-                "planTier", "PRO",
-                "maxProjects", 20,
-                "maxCpu", 8,
-                "maxMemory", "16Gi",
-                "maxStorage", "50Gi",
-                "customDomainsAllowed", true,
-                "backupsAllowed", true
-        ));
+    public ResponseEntity<Map<String, Object>> getEntitlements(
+            @RequestParam(required = false) UUID workspaceId,
+            Authentication authentication
+    ) {
+        UUID callerUserId = TenantSecurityUtils.resolveCallerUserId(authentication);
+        if (workspaceId != null && !workspaceOwnershipGuard.canAccessWorkspace(workspaceId, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        return ResponseEntity.ok(billingLifecycleService.buildEntitlements(workspaceId, callerUserId));
+    }
+
+    @PostMapping("/{workspaceId}/renew")
+    public ResponseEntity<Map<String, Object>> renewWorkspace(
+            @PathVariable UUID workspaceId,
+            @RequestBody(required = false) Map<String, String> body,
+            Authentication authentication
+    ) {
+        if (!workspaceOwnershipGuard.canAccessWorkspace(workspaceId, authentication)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        String planTier = body != null ? body.get("planTier") : null;
+        return ResponseEntity.ok(billingLifecycleService.renewWorkspace(workspaceId, planTier));
     }
 }

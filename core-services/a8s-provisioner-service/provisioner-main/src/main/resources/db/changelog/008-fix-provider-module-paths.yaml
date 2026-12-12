@@ -1,0 +1,17 @@
+databaseChangeLog:
+  - changeSet:
+      id: 008-fix-provider-module-paths
+      author: a8s-platform
+      changes:
+        - sql:
+            sql: |
+              UPDATE infra_providers
+              SET module_path = CASE
+                WHEN LOWER(TRIM(module_path)) IN ('gcp-k3s', 'gcp-k8s') THEN 'gcp'
+                WHEN LOWER(TRIM(module_path)) IN ('aws-k3s', 'aws-k8s') THEN 'aws'
+                WHEN LOWER(TRIM(module_path)) IN ('digitalocean-k3s', 'digitalocean-k8s', 'do-k3s', 'do-k8s') THEN 'digitalocean'
+                WHEN LOWER(TRIM(module_path)) IN ('proxmox-k3s', 'proxmox-k8s') THEN 'proxmox'
+                WHEN LOWER(TRIM(module_path)) IN ('baremetal-k3s', 'baremetal-k8s') THEN 'baremetal'
+                ELSE module_path
+              END
+              WHERE module_path IS NOT NULL;

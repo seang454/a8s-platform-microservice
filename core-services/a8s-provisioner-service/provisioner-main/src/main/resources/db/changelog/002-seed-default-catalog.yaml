@@ -1,0 +1,30 @@
+databaseChangeLog:
+  - changeSet:
+      id: 006-seed-default-providers-regions-plans
+      author: a8s-platform
+      changes:
+        - sql:
+            sql: |
+              INSERT INTO infra_providers (id, code, display_name, provider_kind, driver_type, module_path, credentials_secret_ref, provider_config, enabled, created_at, updated_at)
+              VALUES
+                ('10000000-0000-0000-0000-000000000001', 'a8s-mock-cloud', 'A8S Cloud Sandbox (Dry-Run)', 'CLOUD', 'MOCK', 'mock', NULL, '{"note":"Free local dry-run simulator"}', true, NOW(), NOW()),
+                ('10000000-0000-0000-0000-000000000002', 'hetzner-cloud', 'Hetzner Cloud', 'CLOUD', 'OPENTOFU', 'hetzner-k3s', 'HCLOUD_TOKEN', '{"image":"ubuntu-24.04"}', false, NOW(), NOW()),
+                ('10000000-0000-0000-0000-000000000003', 'proxmox-pnh-dc1', 'Phnom Penh Data Center #1 (Proxmox VE)', 'ON_PREMISE_DC', 'OPENTOFU', 'proxmox-k3s', 'PROXMOX_VE_API_TOKEN', '{"template_vm_id":9000,"bridge":"vmbr0"}', false, NOW(), NOW())
+              ON CONFLICT (code) DO NOTHING;
+
+              INSERT INTO infra_regions (id, provider_id, code, display_name, country_code, region_config, enabled, created_at)
+              VALUES
+                ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'sin', 'Singapore (Sandbox)', 'SG', '{}', true, NOW()),
+                ('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 'kh-pnh-1', 'Phnom Penh DC-1 (Sandbox)', 'KH', '{}', true, NOW()),
+                ('20000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000002', 'sin', 'Singapore (Hetzner)', 'SG', '{}', true, NOW()),
+                ('20000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000003', 'kh-pnh-1', 'Phnom Penh Local DC-1', 'KH', '{"pve_node":"pve01","storage_pool":"local-lvm"}', true, NOW())
+              ON CONFLICT (provider_id, code) DO NOTHING;
+
+              INSERT INTO cluster_node_plans (id, provider_id, plan_code, display_name, tier_type, vcpu, memory_gb, disk_gb, provider_instance_type, cost_monthly_usd, price_monthly_usd, price_hourly_usd, ha_fee_monthly_usd, ha_fee_hourly_usd, enabled, created_at)
+              VALUES
+                ('30000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'K8S-SHARED-2C-4G-120GB',    '2 Core CPU / 4 GB RAM / 120 GB SSD',    'SHARED_CPU',    2,  4, 120, 'cpx21',  7.50,  24.00, 0.0300, 15.00, 0.0200, true, NOW()),
+                ('30000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 'K8S-SHARED-4C-8G-240GB',    '4 Core CPU / 8 GB RAM / 240 GB SSD',    'SHARED_CPU',    4,  8, 240, 'cpx31', 14.00,  48.00, 0.0700, 15.00, 0.0200, true, NOW()),
+                ('30000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000001', 'K8S-SHARED-8C-16G-480GB',   '8 Core CPU / 16 GB RAM / 480 GB SSD',   'SHARED_CPU',    8, 16, 480, 'cpx41', 28.00,  96.00, 0.1300, 20.00, 0.0300, true, NOW()),
+                ('30000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001', 'K8S-DEDICATED-4C-16G-60GB', 'Dedicated 4 Core CPU / 16 GB RAM',      'DEDICATED_CPU', 4, 16,  60, 'ccx23', 42.00, 126.00, 0.1700, 25.00, 0.0350, true, NOW()),
+                ('30000000-0000-0000-0000-000000000005', '10000000-0000-0000-0000-000000000001', 'K8S-DEDICATED-8C-32G-120GB','Dedicated 8 Core CPU / 32 GB RAM',      'DEDICATED_CPU', 8, 32, 120, 'ccx33', 84.00, 252.00, 0.3500, 30.00, 0.0420, true, NOW())
+              ON CONFLICT (plan_code) DO NOTHING;

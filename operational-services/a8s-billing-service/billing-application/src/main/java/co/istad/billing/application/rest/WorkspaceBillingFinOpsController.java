@@ -109,6 +109,32 @@ public class WorkspaceBillingFinOpsController {
         }
     }
 
+    @PostMapping("/api/v1/billing/cluster-orders/khqr")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<Map<String, Object>> createClusterOrderKhqr(
+            Principal principal,
+            @RequestBody Map<String, Object> body
+    ) {
+        try {
+            UUID userUuid = resolveUserUuid(principal);
+            return ResponseEntity.ok(finOpsUseCase.createClusterOrderKhqr(userUuid, body != null ? body : Map.of()));
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("message", ex.getMessage()));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid cluster order payload: " + ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/api/v1/billing/cluster-orders/payment-status")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<Map<String, Object>> checkClusterOrderPaymentStatus(
+            Principal principal,
+            @RequestParam("md5") String md5
+    ) {
+        UUID userUuid = resolveUserUuid(principal);
+        return ResponseEntity.ok(finOpsUseCase.checkClusterOrderPaymentStatus(userUuid, md5));
+    }
+
     private UUID resolveUserUuid(Principal principal) {
         if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
             return UUID.nameUUIDFromBytes("anonymous-user".getBytes(StandardCharsets.UTF_8));

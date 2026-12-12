@@ -1,0 +1,59 @@
+---
+# =============================================================================
+# Enterprise CIS Baseline OS Hardening Playbook
+# Runs on all cluster nodes prior to K3s / Kubespray installation when
+# security.os_cis_hardening = true (PRODUCTION_HA / ENTERPRISE profiles).
+# =============================================================================
+- name: Apply CIS baseline OS & SSH hardening across cluster nodes
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Disable SSH password authentication & direct root password login
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/99-a8s-hardening.conf
+        mode: '0600'
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          ChallengeResponseAuthentication no
+          PermitRootLogin prohibit-password
+          MaxAuthTries 4
+          ClientAliveInterval 300
+          ClientAliveCountMax 2
+      notify: reload sshd
+
+    - name: Apply hardened kernel sysctl parameters for Kubernetes
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/98-a8s-k8s-hardening.conf
+        mode: '0644'
+        content: |
+          net.ipv4.ip_forward = 1
+          net.ipv4.conf.all.send_redirects = 0
+          net.ipv4.conf.default.send_redirects = 0
+          net.ipv4.conf.all.accept_redirects = 0
+          net.ipv4.conf.default.accept_redirects = 0
+          net.ipv4.tcp_syncookies = 1
+          net.ipv4.icmp_echo_ignore_broadcasts = 1
+          kernel.kptr_restrict = 2
+          fs.protected_hardlinks = 1
+          fs.protected_symlinks = 1
+
+    - name: Reload sysctl parameters
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: false
+
+    - name: Install unattended-upgrades for automatic security patches
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+        update_cache: true
+      ignore_errors: true
+
+  handlers:
+    - name: reload sshd
+      ansible.builtin.systemd:
+        name: ssh
+        state: reloaded
+      ignore_errors: true

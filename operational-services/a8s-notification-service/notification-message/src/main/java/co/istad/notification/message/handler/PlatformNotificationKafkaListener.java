@@ -4,6 +4,7 @@ import co.istad.a8scommonevents.A8sEvent;
 import co.istad.a8scommonevents.A8sKafkaTopics;
 import co.istad.notification.domain.enums.NotificationTone;
 import co.istad.notification.domain.enums.NotificationType;
+import co.istad.notification.service.ClusterAlertSettingsService;
 import co.istad.notification.service.port.input.SendNotificationUseCase;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +21,7 @@ import java.util.UUID;
 public class PlatformNotificationKafkaListener {
 
     private final SendNotificationUseCase sendNotificationUseCase;
+    private final ClusterAlertSettingsService clusterAlertSettingsService;
 
     @KafkaListener(
             topics = {
@@ -36,6 +38,18 @@ public class PlatformNotificationKafkaListener {
             if ("WORKSPACE_MEMBER_INVITED".equalsIgnoreCase(event.getEventType())
                     && event.getPayload() instanceof Map<?, ?> map) {
                 handleWorkspaceMemberInvited(map);
+                return;
+            }
+            if (("CLUSTER_ALERT_FIRED".equalsIgnoreCase(event.getEventType())
+                    || "CLUSTER_ALERT_RESOLVED".equalsIgnoreCase(event.getEventType()))
+                    && event.getPayload() instanceof Map<?, ?> map) {
+                handleClusterAlertEvent("CLUSTER_ALERT_RESOLVED".equalsIgnoreCase(event.getEventType()), event.getAggregateId(), map);
+                return;
+            }
+            if (("CLUSTER_DEGRADED".equalsIgnoreCase(event.getEventType())
+                    || "CLUSTER_ACTIVATED".equalsIgnoreCase(event.getEventType()))
+                    && event.getPayload() instanceof Map<?, ?> map) {
+                handleClusterLifecycleEvent(event.getEventType(), event.getAggregateId(), map);
                 return;
             }
 
@@ -111,6 +125,77 @@ public class PlatformNotificationKafkaListener {
         );
         sendNotificationUseCase.sendNotification(cmd);
         log.info("Dispatched WORKSPACE_MEMBER_INVITED email notification to {}", toEmail);
+    }
+
+    private void handleClusterAlertEvent(boolean resolved, UUID aggregateId, Map<?, ?> payload) {
+        UUID workspaceId = uuidValue(payload.get("workspaceId"));
+        UUID clusterId = uuidValue(payload.get("clusterId"));
+        if (clusterId == null) {
+            clusterId = aggregateId;
+        }
+        String clusterName = stringValue(payload.get("clusterName"), clusterId != null ? clusterId.toString() : "Cluster");
+        String clusterMode = stringValue(payload.get("clusterMode"), "CLUSTER");
+        String category = stringValue(payload.get("category"), "LIFECYCLE");
+        String severity = stringValue(payload.get("severity"), resolved ? "RESOLVED" : "WARNING");
+        String alertKey = stringValue(payload.get("alertKey"), "CLUSTER_ALERT");
+        String summary = stringValue(payload.get("summary"), resolved ? "Cluster Alert Resolved" : "Cluster Alert Triggered");
+        String details = stringValue(payload.get("details"), "");
+        String fallbackEmail = stringValue(payload.get("fallbackEmail"), "");
+
+        clusterAlertSettingsService.dispatchClusterAlert(
+                workspaceId,
+                clusterId,
+                clusterName,
+                clusterMode,
+                resolved,
+                category,
+                severity,
+                alertKey,
+                summary,
+                details,
+                fallbackEmail
+        );
+    }
+
+    private void handleClusterLifecycleEvent(String eventType, UUID aggregateId, Map<?, ?> payload) {
+        UUID workspaceId = uuidValue(payload.get("workspaceId"));
+        UUID clusterId = uuidValue(payload.get("id"));
+        if (clusterId == null) {
+            clusterId = aggregateId;
+        }
+        String clusterName = stringValue(payload.get("name"), clusterId != null ? clusterId.toString() : "Cluster");
+        String ownershipType = stringValue(payload.get("ownershipType"), "");
+        String planTierTag = stringValue(payload.get("planTierTag"), "");
+        String clusterMode = "SELL".equalsIgnoreCase(planTierTag) ? "PLATFORM" : (ownershipType.isBlank() ? "BYOC" : ownershipType);
+        boolean isActivated = "CLUSTER_ACTIVATED".equalsIgnoreCase(eventType);
+
+        clusterAlertSettingsService.dispatchClusterAlert(
+                workspaceId,
+                clusterId,
+                clusterName,
+                clusterMode,
+                isActivated,
+                "LIFECYCLE",
+                isActivated ? "RESOLVED" : "CRITICAL",
+                "CLUSTER_LIFECYCLE_STATUS",
+                isActivated ? "Cluster is now Active & Healthy" : "Cluster entered Degraded state",
+                isActivated
+                        ? "Cluster '" + clusterName + "' is active and ready to serve workloads."
+                        : "Cluster '" + clusterName + "' reported a degraded status. Check the cluster logs & node health in A8S Cloud.",
+                ""
+        );
+    }
+
+    private UUID uuidValue(Object value) {
+        if (value == null) return null;
+        if (value instanceof UUID u) return u;
+        String s = value.toString().trim();
+        if (s.isEmpty()) return null;
+        try {
+            return UUID.fromString(s);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     private String stringValue(Object value, String fallback) {

@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: a8s-provisioner
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: a8s-provisioner-sa
+  namespace: a8s-provisioner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: a8s-provisioner-job-runner
+  namespace: a8s-provisioner
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: a8s-provisioner-job-runner-binding
+  namespace: a8s-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: a8s-provisioner-sa
+    namespace: a8s-provisioner
+roleRef:
+  kind: Role
+  name: a8s-provisioner-job-runner
+  apiGroup: rbac.authorization.k8s.io

@@ -19,6 +19,7 @@ public class AgentSecurityConfig {
                 .securityMatcher(
                         "/api/v1/clusters/install-agent.yaml",
                         "/api/v1/clusters/agent/ws",
+                        "/api/v1/clusters/exec/ws",
                         "/api/v1/agent/connect"
                 )
                 .csrf(AbstractHttpConfigurer::disable)
@@ -53,6 +54,7 @@ public class AgentSecurityConfig {
                                 "/favicon.ico",
                                 "/api/v1/clusters/install-agent.yaml",
                                 "/api/v1/clusters/agent/ws",
+                                "/api/v1/clusters/exec/ws",
                                 "/api/v1/agent/connect"
                         ).permitAll()
                         .requestMatchers("/actuator/**").hasAnyRole("ADMIN", "SUPER_ADMIN")

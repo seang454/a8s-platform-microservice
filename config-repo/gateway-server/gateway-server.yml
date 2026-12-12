@@ -49,8 +49,8 @@ spring:
               lower-case-service-id: true
 
           httpclient:
-            connect-timeout: 2000
-            response-timeout: 10s
+            connect-timeout: 5000
+            response-timeout: 60s
             pool:
               type: ELASTIC
               max-idle-time: 2500ms
@@ -136,7 +136,7 @@ spring:
             - id: a8s-cluster-agent-ws-route
               uri: lb:ws://a8s-cluster
               predicates:
-                - Path=/api/v1/clusters/agent/ws, /api/v1/agent/connect
+                - Path=/api/v1/clusters/agent/ws, /api/v1/agent/connect, /api/v1/clusters/exec/ws
 
             # a8s-cluster (Port 20260)
             - id: a8s-cluster-route
@@ -224,7 +224,7 @@ spring:
             - id: a8s-orchestrator-route
               uri: lb://orchestrator-service
               predicates:
-                - Path=/api/v1/orchestrator/**, /api/v1/pipelines/**
+                - Path=/api/v1/orchestrator/**, /api/v1/pipelines/**, /api/v1/jenkins/**
               filters:
                 - name: CircuitBreaker
                   args:
@@ -303,6 +303,12 @@ spring:
               predicates:
                 - Path=/api/v1/ai-conversations/**, /api/v1/ai/**
 
+            # a8s-provisioner-service (Port 20277)
+            - id: a8s-provisioner-route
+              uri: lb://provisioner-service
+              predicates:
+                - Path=/api/v1/provisioner/**
+
   # ==============================================================================
   # OAUTH2 RESOURCE SERVER (JWT Validation at the Edge)
   # ==============================================================================
@@ -329,7 +335,7 @@ resilience4j:
   timelimiter:
     configs:
       default:
-        timeout-duration: 15s
+        timeout-duration: 60s
   circuitbreaker:
     configs:
       default:

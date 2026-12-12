@@ -1,3 +1,5 @@
 databaseChangeLog:
   - include:
       file: db/changelog/changesets/001-create-notifications-table.yaml
+  - include:
+      file: db/changelog/changesets/003-create-cluster-alert-settings-table.yaml

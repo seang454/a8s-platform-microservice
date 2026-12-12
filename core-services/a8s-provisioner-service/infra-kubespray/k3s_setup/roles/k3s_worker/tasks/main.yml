@@ -1,0 +1,109 @@
+---
+- name: Install K3s worker & Longhorn storage prerequisites (curl, open-iscsi, nfs-common)
+  ansible.builtin.apt:
+    name:
+      - curl
+      - open-iscsi
+      - nfs-common
+    state: present
+    update_cache: true
+  ignore_errors: true
+
+- name: Enable iscsid for persistent volume storage
+  ansible.builtin.systemd:
+    name: iscsid
+    state: started
+    enabled: true
+  ignore_errors: true
+
+# -----------------------------------------------------------------------------
+# Zero Master-1 SPOF: Localhost HAProxy API Load Balancer (127.0.0.1:6443)
+# Active whenever >= 2 masters exist and no external Keepalived VIP is used.
+# Works identically on Single-Cloud, Multi-Cloud Hybrid, and On-Premise DCs!
+# -----------------------------------------------------------------------------
+- name: Determine whether to configure localhost HA API proxy on worker
+  ansible.builtin.set_fact:
+    use_localhost_api_lb: >-
+      {{
+        (k3s_localhost_api_lb | default(true) | bool)
+        and (groups['masters'] | default([]) | length > 1)
+        and ((groups['loadbalancers'] | default([]) | length == 0) or (keepalived_vip | default('') | length == 0))
+      }}
+
+- name: Install HAProxy for zero-SPOF localhost API load balancing
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+  when: use_localhost_api_lb | bool
+
+- name: Configure HAProxy on 127.0.0.1:6443 load-balancing across all Masters
+  ansible.builtin.copy:
+    dest: /etc/haproxy/haproxy.cfg
+    mode: '0644'
+    content: |
+      global
+        log /dev/log local0
+        maxconn 4096
+        daemon
+      defaults
+        mode tcp
+        timeout connect 5s
+        timeout client 60s
+        timeout server 60s
+      frontend k3s_api_local
+        bind 127.0.0.1:6443
+        default_backend k3s_masters
+      backend k3s_masters
+        balance roundrobin
+        option tcp-check
+      {% for m in groups['masters'] %}
+        server {{ m }} {{ hostvars[m]['k3s_node_ip'] | default(hostvars[m]['ansible_host']) }}:6443 check fall 3 rise 2
+      {% endfor %}
+  when: use_localhost_api_lb | bool
+
+- name: Enable and restart local HAProxy API load balancer
+  ansible.builtin.systemd:
+    name: haproxy
+    state: restarted
+    enabled: true
+  when: use_localhost_api_lb | bool
+
+- name: Download K3s install script
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: /tmp/k3s.sh
+    mode: '0755'
+
+- name: Check if systemd-resolved resolv.conf exists
+  ansible.builtin.stat:
+    path: /run/systemd/resolve/resolv.conf
+  register: systemd_resolv_conf
+
+- name: Compute K3s API server endpoint & worker flags
+  ansible.builtin.set_fact:
+    effective_node_ip: "{{ k3s_node_ip | default(ansible_host) }}"
+    effective_api_endpoint: >-
+      {{
+        'https://127.0.0.1:6443'
+        if (use_localhost_api_lb | bool)
+        else (
+          k3s_api_server_endpoint
+          if (k3s_api_server_endpoint | default('') | length > 0)
+          else (
+            'https://' ~ keepalived_vip ~ ':6443'
+            if ((groups['loadbalancers'] | default([]) | length > 0) and (keepalived_vip | default('') | length > 0))
+            else 'https://' ~ (hostvars[groups['masters'][0]]['k3s_node_ip'] | default(hostvars[groups['masters'][0]]['ansible_host'])) ~ ':6443'
+          )
+        )
+      }}
+    resolv_flag: "{{ '--resolv-conf /run/systemd/resolve/resolv.conf' if systemd_resolv_conf.stat.exists else '' }}"
+    flannel_flag: "{{ '--flannel-iface ' ~ k3s_flannel_iface if (k3s_flannel_iface | default('') | length > 0) else '' }}"
+
+- name: Install K3s Agent (Worker Node)
+  ansible.builtin.shell: |
+    INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_TOKEN="{{ k3s_token }}" K3S_URL="{{ effective_api_endpoint }}" /tmp/k3s.sh agent \
+      --node-ip {{ effective_node_ip }} \
+      {{ flannel_flag }} \
+      {{ resolv_flag }}
+  args:
+    creates: /usr/local/bin/k3s

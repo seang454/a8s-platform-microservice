@@ -33,6 +33,7 @@ public class AgentGrpcTunnelService extends AgentTunnelServiceGrpc.AgentTunnelSe
     private final GetClusterUseCase getClusterUseCase;
     private final ClusterApplicationServiceImpl clusterApplicationService;
     private final AgentSessionRegistry sessionRegistry;
+    private final AgentWebSocketHandler agentWebSocketHandler;
 
     @Override
     public StreamObserver<AgentMessage> connect(StreamObserver<ServerMessage> responseObserver) {
@@ -77,6 +78,11 @@ public class AgentGrpcTunnelService extends AgentTunnelServiceGrpc.AgentTunnelSe
                             log.info("Agent teardown result for cluster {}: {}", clusterId, message.getTeardownResult().getSuccess());
                         }
                     }
+                    case EXEC_OUTPUT -> {
+                        var out = message.getExecOutput();
+                        sessionRegistry.handleExecOutput(
+                                out.getSessionId(), out.getData().toByteArray(), out.getClosed(), out.getError());
+                    }
                     case PAYLOAD_NOT_SET -> log.debug("Received empty gRPC AgentMessage");
                 }
             }
@@ -110,6 +116,16 @@ public class AgentGrpcTunnelService extends AgentTunnelServiceGrpc.AgentTunnelSe
                     clusterApplicationService.markAgentClusterConnected(clusterId, apiEndpoint);
                 }
                 sessionRegistry.appendLog(clusterId, "gRPC Handshake OK (Kubernetes " + hello.getK8SVersion() + ").");
+
+                // Zero-touch auto-bootstrap for provisioned clusters (K3S/GCP/AWS/etc.) and SELL clusters
+                boolean isProvisionedOrSell = cluster.getProvider() != co.istad.cluster.domain.enums.ClusterProvider.BYOK
+                        || "SELL".equalsIgnoreCase(cluster.getPlanTierTag());
+                boolean needsBootstrap = cluster.getStatus() != ClusterStatus.ACTIVE
+                        && cluster.getStatus() != ClusterStatus.BOOTSTRAPPING;
+                if (isProvisionedOrSell && needsBootstrap) {
+                    sessionRegistry.appendLog(clusterId, "Auto-bootstrap triggered via gRPC handshake...");
+                    agentWebSocketHandler.triggerBootstrap(clusterId);
+                }
             }
 
             @Override

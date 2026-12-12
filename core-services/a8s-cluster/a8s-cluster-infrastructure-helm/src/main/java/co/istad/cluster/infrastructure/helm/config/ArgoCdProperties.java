@@ -12,7 +12,7 @@ public class ArgoCdProperties {
     private boolean bootstrapEnabled = true;
     private String version = "v2.12.6";
     private String manifestUrlTemplate = "https://raw.githubusercontent.com/argoproj/argo-cd/%s/manifests/install.yaml";
-    private String serverUrl = "https://argocd-pro.seang.shop";
+    private String serverUrl = "https://argocd-production.seang.shop";
     private String token;
     private String username;
     private String password;

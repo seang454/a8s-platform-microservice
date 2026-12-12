@@ -41,6 +41,15 @@ public class AgentCommandExecutor {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
 
+    /** Shared client (trusts the in-cluster API server cert) reused by exec WebSocket sessions. */
+    public HttpClient httpClient() {
+        return k8sHttpClient;
+    }
+
+    public String serviceAccountToken() throws java.io.IOException {
+        return Files.readString(SA_TOKEN_PATH).trim();
+    }
+
     public ApiExecutionResult executeK8sApiRequest(String method, String path, String body, String contentType) {
         return executeK8sApiRequest(method, path, body, contentType, null);
     }

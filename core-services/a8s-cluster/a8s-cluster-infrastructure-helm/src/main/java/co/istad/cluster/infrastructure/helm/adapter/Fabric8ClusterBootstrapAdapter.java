@@ -66,6 +66,19 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     private final ArgoCdProperties argoCdProperties;
     private final Map<UUID, AutoCloseable> activeLonghornHandles = new ConcurrentHashMap<>();
     private final Map<UUID, LonghornPortForwardInfo> activeLonghornInfos = new ConcurrentHashMap<>();
+    private final Set<UUID> cancelledBootstraps = ConcurrentHashMap.newKeySet();
+
+    @Override
+    public void cancelBootstrap(UUID clusterId) {
+        if (clusterId != null) {
+            cancelledBootstraps.add(clusterId);
+        }
+    }
+
+    @Override
+    public boolean isBootstrapCancelled(UUID clusterId) {
+        return clusterId != null && (cancelledBootstraps.contains(clusterId) || Thread.currentThread().isInterrupted());
+    }
     private final Map<UUID, AutoCloseable> activeArgoCdHandles = new ConcurrentHashMap<>();
     private final Map<UUID, ArgoCdPortForwardInfo> activeArgoCdInfos = new ConcurrentHashMap<>();
 
@@ -163,6 +176,9 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             // 5. Argo CD (Stage 1 - skip if already installed)
             inspectArgoCd(client, results);
 
+            // 6. Kubernetes Metrics Server (live CPU/Memory & HPA)
+            inspectMetricsServer(client, results);
+
             boolean hasConflict = results.stream().anyMatch(r -> r.state() == ComponentState.CONFLICT);
             boolean canProceed = !hasConflict;
             String status = canProceed ? "COMPATIBLE" : "CONFLICT_PAUSED";
@@ -181,27 +197,36 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     @Override
     public boolean executeIdempotentBootstrap(ClusterAggregate cluster, ClusterCompatibilityReport report) {
         log.info("Executing full idempotent bootstrap pipeline for cluster '{}'", cluster.getName());
+        if (cluster.getId() != null) {
+            cancelledBootstraps.remove(cluster.getId());
+        }
         try (KubernetesClient client = getClient(cluster)) {
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Step 3: Ensure core platform namespaces exist
             ensureNamespace(client, "databases");
             ensureNamespace(client, "cnpg-system");
             ensureNamespace(client, "a8s-system");
             ensureNamespace(client, "monitoring");
 
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Step 3a: Provision Storage based on user selection
             provisionStorage(client, cluster);
 
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Step 3b (cont): Inject Dynamic Cluster Identity & Telemetry Credentials
             injectClusterIdentity(client, cluster);
 
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Steps 4 & 5: Ensure Missing Prerequisites & Database Operators
             deployMissingComponents(client, report, cluster);
 
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Step 5b: Stage 1 - Idempotently install Argo CD (same as Kubespray argocd_enabled: true; skip if already present)
             if (argoCdProperties.isBootstrapEnabled()) {
                 deployArgoCdIfMissing(client, cluster);
             }
 
+            if (isBootstrapCancelled(cluster.getId())) return false;
             // Step 6: Deploy Edge Observability Agents (Alloy & Thanos Sidecar configs)
             deployTelemetryShippers(client, cluster);
 
@@ -215,7 +240,18 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
 
     @Override
     public void teardownBootstrappedResources(ClusterAggregate cluster) {
+        teardownBootstrappedResources(cluster, null);
+    }
+
+    @Override
+    public void teardownBootstrappedResources(ClusterAggregate cluster, java.util.function.Consumer<String> logConsumer) {
+        java.util.function.Consumer<String> emit = msg -> {
+            if (logConsumer != null && msg != null) {
+                logConsumer.accept(msg);
+            }
+        };
         log.info("Tearing down all bootstrapped platform resources on cluster '{}'", cluster.getName());
+        emit.accept("[2/3] Deleting platform namespaces (databases, cnpg-system, monitoring, cert-manager, storage, Argo CD)...");
         stopLonghornPortForward(cluster.getId());
         stopArgoCdPortForward(cluster.getId());
         try (KubernetesClient client = getClient(cluster)) {
@@ -234,6 +270,12 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
 
             // 2b. Clean up argocd-agent (and argocd namespace ONLY if installed by a8s-platform)
             teardownArgoCd(client, cluster);
+
+            // 2c. Wait for workload/operator/storage namespaces to finish terminating while a8s-agent is still connected
+            emit.accept("Waiting for platform namespaces to finish terminating...");
+            waitForNamespacesDeleted(client, cluster.getName(),
+                    List.of("databases", "cnpg-system", "monitoring", "cert-manager", "longhorn-system", "local-path-storage"),
+                    45_000L);
 
             // 3. Delete Cluster-scoped IngressClass
             try { client.network().v1().ingressClasses().withName("traefik").delete(); } catch (Exception ignored) {}
@@ -260,6 +302,7 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             // to avoid kube-apiserver discovery cache invalidation thrashes and prevent data loss.
 
             // 7. Delete a8s-system namespace BEFORE revoking agent RBAC so the agent retains permission to delete its own namespace
+            emit.accept("[3/3] Deleting a8s-system (a8s-agent) and revoking agent RBAC...");
             try {
                 if (client.namespaces().withName("a8s-system").get() != null) {
                     client.namespaces().withName("a8s-system").delete();
@@ -278,7 +321,37 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
             log.info("Complete teardown of cluster '{}' finished successfully.", cluster.getName());
         } catch (Exception ex) {
             log.warn("Failed to tear down resources on cluster '{}': {}", cluster.getName(), ex.getMessage());
+        } finally {
+            if (cluster.getId() != null) {
+                cancelledBootstraps.remove(cluster.getId());
+            }
         }
+    }
+
+    private void waitForNamespacesDeleted(KubernetesClient client, String clusterName, List<String> namespaces, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            List<String> remaining = new ArrayList<>();
+            for (String ns : namespaces) {
+                try {
+                    if (client.namespaces().withName(ns).get() != null) {
+                        remaining.add(ns);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (remaining.isEmpty()) {
+                log.info("All platform namespaces terminated cleanly on cluster '{}'.", clusterName);
+                return;
+            }
+            try {
+                Thread.sleep(2500L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        log.warn("Timed out waiting for some namespaces to finish terminating on cluster '{}' before removing a8s-agent.", clusterName);
     }
 
     /**
@@ -344,6 +417,7 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                         }
                         case "IngressController" -> ensureTraefikIngressController(client);
                         case "CertManager" -> ensureCertManager(client);
+                        case "MetricsServer" -> ensureMetricsServer(client);
                         case "PostgresOperator" -> deployCloudNativePG(client);
                         case "RedisOperator" -> deployRedisOperator(client);
                         case "MongoOperator" -> deployMongoPsmdbOperator(client);
@@ -468,6 +542,15 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
     private void ensureTraefikIngressController(KubernetesClient client) {
         log.info("Provisioning Traefik Ingress Controller into 'a8s-system'...");
         try {
+            // 0. Ensure Traefik v3 CRDs (IngressRoute, IngressRouteTCP, TLSOption, etc.) are installed
+            final String TRAEFIK_CRD_URL = "https://raw.githubusercontent.com/traefik/traefik/v3.1.0/docs/content/reference/dynamic-configuration/kubernetes-crd-definition-v1.yml";
+            try (InputStream crdStream = URI.create(TRAEFIK_CRD_URL).toURL().openStream()) {
+                client.load(crdStream).serverSideApply();
+                log.info("Ensured Traefik v3 CRDs (IngressRouteTCP, TLSOption, etc.) are installed.");
+            } catch (Exception crdEx) {
+                log.warn("Could not apply Traefik CRDs from upstream (non-fatal if already installed): {}", crdEx.getMessage());
+            }
+
             // 1. IngressClass
             IngressClass ingressClass = new IngressClassBuilder()
                     .withNewMetadata()
@@ -489,14 +572,21 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                     .build();
             client.serviceAccounts().inNamespace("a8s-system").resource(sa).serverSideApply();
 
-            // 3. ClusterRole
+            // 3. ClusterRole (supports HTTP Ingress + Traefik CRDs including IngressRouteTCP for DB routing)
             ClusterRole cr = new ClusterRoleBuilder()
                     .withNewMetadata()
                     .withName("traefik-ingress-controller")
                     .endMetadata()
                     .addNewRule()
-                    .addToApiGroups("", "extensions", "networking.k8s.io", "traefik.io", "traefik.containo.us")
-                    .addToResources("services", "endpoints", "secrets", "ingresses", "ingressclasses", "ingressroutes", "middlewares", "tlsoptions", "traefikservices")
+                    .addToApiGroups("", "extensions", "networking.k8s.io", "discovery.k8s.io", "traefik.io", "traefik.containo.us")
+                    .addToResources(
+                            "services", "endpoints", "endpointslices", "secrets", "nodes",
+                            "ingresses", "ingressclasses",
+                            "ingressroutes", "ingressroutetcps", "ingressrouteudps",
+                            "middlewares", "middlewaretcps",
+                            "tlsoptions", "tlsstores",
+                            "traefikservices", "serverstransports", "serverstransporttcps"
+                    )
                     .addToVerbs("get", "list", "watch")
                     .endRule()
                     .addNewRule()
@@ -525,39 +615,70 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                     .build();
             client.rbac().clusterRoleBindings().resource(crb).serverSideApply();
 
-            // 5. Deployment with hostPort for 80 and 443
+            // 5. DaemonSet with hostPort binding for HTTP/HTTPS + all 7 Database TCP entrypoints
+            try {
+                client.apps().deployments().inNamespace("a8s-system").withName("traefik-ingress").delete();
+            } catch (Exception ignored) {
+                // Ignore if legacy Deployment does not exist
+            }
+
             Map<String, String> labels = Map.of("app.kubernetes.io/name", "traefik-ingress", "app.kubernetes.io/part-of", "a8s-platform");
-            Deployment traefikDep = new DeploymentBuilder()
+            DaemonSet traefikDs = new DaemonSetBuilder()
                     .withNewMetadata()
                     .withName("traefik-ingress")
                     .withNamespace("a8s-system")
                     .withLabels(labels)
                     .endMetadata()
                     .withNewSpec()
-                    .withReplicas(1)
                     .withNewSelector().withMatchLabels(labels).endSelector()
                     .withNewTemplate()
                     .withNewMetadata().withLabels(labels).endMetadata()
                     .withNewSpec()
                     .withServiceAccountName("traefik-ingress-controller")
+                    .addNewToleration()
+                    .withKey("node-role.kubernetes.io/control-plane")
+                    .withOperator("Exists")
+                    .withEffect("NoSchedule")
+                    .endToleration()
+                    .addNewToleration()
+                    .withKey("node-role.kubernetes.io/master")
+                    .withOperator("Exists")
+                    .withEffect("NoSchedule")
+                    .endToleration()
                     .addNewContainer()
                     .withName("traefik")
                     .withImage("traefik:v3.1.0")
                     .withArgs(
                             "--entrypoints.web.address=:80",
                             "--entrypoints.websecure.address=:443",
+                            "--entrypoints.pgsql.address=:5432",
+                            "--entrypoints.mysql.address=:3306",
+                            "--entrypoints.mongodb.address=:27017",
+                            "--entrypoints.redis.address=:6379",
+                            "--entrypoints.cassandra.address=:9042",
+                            "--entrypoints.oracle.address=:1521",
+                            "--entrypoints.mssql.address=:1433",
                             "--providers.kubernetesingress=true",
                             "--providers.kubernetesingress.ingressclass=traefik",
+                            "--providers.kubernetescrd=true",
+                            "--providers.kubernetescrd.allowcrossnamespace=true",
                             "--accesslog=true"
                     )
-                    .addNewPort().withName("web").withContainerPort(80).withHostPort(80).endPort()
-                    .addNewPort().withName("websecure").withContainerPort(443).withHostPort(443).endPort()
+                    .addNewPort().withName("web").withContainerPort(80).withHostPort(80).withProtocol("TCP").endPort()
+                    .addNewPort().withName("websecure").withContainerPort(443).withHostPort(443).withProtocol("TCP").endPort()
+                    .addNewPort().withName("pgsql").withContainerPort(5432).withHostPort(5432).withProtocol("TCP").endPort()
+                    .addNewPort().withName("mysql").withContainerPort(3306).withHostPort(3306).withProtocol("TCP").endPort()
+                    .addNewPort().withName("mongodb").withContainerPort(27017).withHostPort(27017).withProtocol("TCP").endPort()
+                    .addNewPort().withName("redis").withContainerPort(6379).withHostPort(6379).withProtocol("TCP").endPort()
+                    .addNewPort().withName("cassandra").withContainerPort(9042).withHostPort(9042).withProtocol("TCP").endPort()
+                    .addNewPort().withName("oracle").withContainerPort(1521).withHostPort(1521).withProtocol("TCP").endPort()
+                    .addNewPort().withName("mssql").withContainerPort(1433).withHostPort(1433).withProtocol("TCP").endPort()
                     .endContainer()
                     .endSpec()
                     .endTemplate()
                     .endSpec()
                     .build();
-            client.apps().deployments().inNamespace("a8s-system").resource(traefikDep).serverSideApply();
+            client.apps().daemonSets().inNamespace("a8s-system").resource(traefikDs).serverSideApply();
 
             log.info("Successfully provisioned Traefik Ingress Controller into 'a8s-system'");
         } catch (Exception ex) {
@@ -1336,12 +1457,121 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
      * Checks helm is installed first, then runs helm repo add + helm repo update + helm upgrade --install,
      * then sets 'longhorn' as the default StorageClass and creates the UI Ingress.
      */
+    /**
+     * Runs a temporary privileged DaemonSet on all Linux nodes to detect each node's package manager
+     * (apt-get / dnf / yum / zypper / apk), install open-iscsi + nfs client packages, and start iscsid
+     * before Longhorn is deployed. Cleans up the DaemonSet once nodes are ready.
+     */
+    private void ensureLonghornHostPrerequisites(KubernetesClient client, ClusterAggregate cluster) {
+        final String dsName = "a8s-longhorn-prereq-installer";
+        final String ns = "longhorn-system";
+        final String installScript = """
+                nsenter --target 1 --mount --uts --ipc --net --pid -- sh -c '
+                  set -e
+                  if command -v iscsiadm >/dev/null 2>&1 && (systemctl is-active --quiet iscsid 2>/dev/null || pgrep -x iscsid >/dev/null 2>&1); then
+                    echo "[a8s-prereq] iscsiadm and iscsid already active."
+                    exit 0
+                  fi
+                  if command -v apt-get >/dev/null 2>&1; then
+                    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq open-iscsi nfs-common
+                    systemctl enable --now iscsid 2>/dev/null || service iscsid start 2>/dev/null || true
+                  elif command -v dnf >/dev/null 2>&1; then
+                    dnf install -y -q iscsi-initiator-utils nfs-utils
+                    systemctl enable --now iscsid 2>/dev/null || true
+                  elif command -v yum >/dev/null 2>&1; then
+                    yum install -y -q iscsi-initiator-utils nfs-utils
+                    systemctl enable --now iscsid 2>/dev/null || true
+                  elif command -v zypper >/dev/null 2>&1; then
+                    zypper --non-interactive install -y open-iscsi nfs-client
+                    systemctl enable --now iscsid 2>/dev/null || true
+                  elif command -v apk >/dev/null 2>&1; then
+                    apk add --no-cache open-iscsi nfs-utils
+                    rc-service iscsid start 2>/dev/null || true
+                  else
+                    echo "[a8s-prereq] No supported package manager found (immutable OS); skipping."
+                  fi
+                '
+                """;
+        try {
+            log.info("Ensuring OS-agnostic Longhorn prerequisites (open-iscsi / nfs) on all Linux nodes for cluster '{}'...", cluster.getName());
+            DaemonSet ds = new DaemonSetBuilder()
+                    .withNewMetadata()
+                        .withName(dsName)
+                        .withNamespace(ns)
+                        .addToLabels("app.kubernetes.io/managed-by", "a8s-platform")
+                    .endMetadata()
+                    .withNewSpec()
+                        .withNewSelector()
+                            .addToMatchLabels("app", dsName)
+                        .endSelector()
+                        .withNewTemplate()
+                            .withNewMetadata()
+                                .addToLabels("app", dsName)
+                            .endMetadata()
+                            .withNewSpec()
+                                .withHostPID(true)
+                                .withHostNetwork(true)
+                                .addToNodeSelector("kubernetes.io/os", "linux")
+                                .addNewToleration()
+                                    .withOperator("Exists")
+                                .endToleration()
+                                .addNewInitContainer()
+                                    .withName("install-iscsi-nfs")
+                                    .withImage("alpine:3.20")
+                                    .withCommand("sh", "-c", installScript)
+                                    .withNewSecurityContext()
+                                        .withPrivileged(true)
+                                    .endSecurityContext()
+                                .endInitContainer()
+                                .addNewContainer()
+                                    .withName("ready")
+                                    .withImage("alpine:3.20")
+                                    .withCommand("sh", "-c", "sleep 3600")
+                                .endContainer()
+                            .endSpec()
+                        .endTemplate()
+                    .endSpec()
+                    .build();
+
+            client.apps().daemonSets().inNamespace(ns).resource(ds).serverSideApply();
+
+            long deadlineMs = System.currentTimeMillis() + 90_000L;
+            while (System.currentTimeMillis() < deadlineMs) {
+                DaemonSet current = client.apps().daemonSets().inNamespace(ns).withName(dsName).get();
+                if (current != null && current.getStatus() != null) {
+                    int desired = current.getStatus().getDesiredNumberScheduled() != null
+                            ? current.getStatus().getDesiredNumberScheduled() : 0;
+                    int ready = current.getStatus().getNumberReady() != null
+                            ? current.getStatus().getNumberReady() : 0;
+                    if (desired > 0 && ready >= desired) {
+                        log.info("Longhorn prerequisites (open-iscsi / nfs) ready on all {}/{} Linux node(s) for cluster '{}'.",
+                                ready, desired, cluster.getName());
+                        break;
+                    }
+                }
+                Thread.sleep(3000L);
+            }
+        } catch (Exception ex) {
+            log.warn("Could not auto-install Longhorn host prerequisites on cluster '{}': {}",
+                    cluster.getName(), ex.getMessage());
+        } finally {
+            try {
+                client.apps().daemonSets().inNamespace(ns).withName(dsName).delete();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private void deployLonghorn(KubernetesClient client, ClusterAggregate cluster) {
         String defaultIngressDomain = cluster.getDefaultIngressDomain();
 
         try {
             // Ensure longhorn-system namespace
             ensureNamespace(client, "longhorn-system");
+
+            // Automatically ensure open-iscsi & nfs-common/nfs-utils are installed across all Linux nodes
+            // (handles minimal Debian/Ubuntu/Rocky/RHEL/SUSE images like KCloud CKS before Longhorn starts).
+            ensureLonghornHostPrerequisites(client, cluster);
 
             boolean useAgentHelm = (cluster.getKubeconfigEncrypted() == null || cluster.getKubeconfigEncrypted().isBlank())
                     && cluster.getId() != null
@@ -2850,6 +3080,70 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
      * Stage 1: Idempotently installs Argo CD in namespace 'argocd' using the official upstream
      * manifest (same approach as Kubespray's argocd_enabled: true addon). Skips if already present.
      */
+    private void inspectMetricsServer(KubernetesClient client, List<ComponentInspectionResult> results) {
+        try {
+            boolean hasApiService = false;
+            try {
+                hasApiService = client.apiServices().withName("v1beta1.metrics.k8s.io").get() != null;
+            } catch (Exception ignored) {
+            }
+            Deployment dep = client.apps().deployments().inNamespace("kube-system").withName("metrics-server").get();
+            if (hasApiService || dep != null) {
+                results.add(new ComponentInspectionResult(
+                        "MetricsServer",
+                        ComponentState.COMPATIBLE,
+                        dep != null ? "kube-system/metrics-server" : "v1beta1.metrics.k8s.io",
+                        "Kubernetes Metrics Server",
+                        "Metrics Server already installed; reusing for live CPU/RAM metrics & HPA."
+                ));
+            } else {
+                results.add(new ComponentInspectionResult(
+                        "MetricsServer",
+                        ComponentState.MISSING,
+                        "Not Installed",
+                        "Metrics Server",
+                        "Will deploy Kubernetes Metrics Server into kube-system."
+                ));
+            }
+        } catch (Exception ex) {
+            log.warn("Could not inspect MetricsServer: {}", ex.getMessage());
+            results.add(new ComponentInspectionResult(
+                    "MetricsServer",
+                    ComponentState.MISSING,
+                    "Unknown",
+                    "Metrics Server",
+                    "Will attempt to deploy Kubernetes Metrics Server."
+            ));
+        }
+    }
+
+    private void ensureMetricsServer(KubernetesClient client) {
+        final String manifestUrl = "https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml";
+        log.info("Deploying Kubernetes Metrics Server into 'kube-system' from {}...", manifestUrl);
+        try {
+            try (InputStream manifestStream = URI.create(manifestUrl).toURL().openStream()) {
+                client.load(manifestStream).forceConflicts().serverSideApply();
+            }
+            Deployment dep = client.apps().deployments().inNamespace("kube-system").withName("metrics-server").get();
+            if (dep != null && dep.getSpec() != null && dep.getSpec().getTemplate() != null
+                    && dep.getSpec().getTemplate().getSpec() != null
+                    && dep.getSpec().getTemplate().getSpec().getContainers() != null
+                    && !dep.getSpec().getTemplate().getSpec().getContainers().isEmpty()) {
+                Container c = dep.getSpec().getTemplate().getSpec().getContainers().get(0);
+                List<String> args = c.getArgs() != null ? new ArrayList<>(c.getArgs()) : new ArrayList<>();
+                if (!args.contains("--kubelet-insecure-tls")) {
+                    args.add("--kubelet-insecure-tls");
+                    c.setArgs(args);
+                    dep.getMetadata().setManagedFields(null);
+                    client.apps().deployments().inNamespace("kube-system").resource(dep).serverSideApply();
+                }
+            }
+            log.info("Successfully deployed Kubernetes Metrics Server into 'kube-system'.");
+        } catch (Exception ex) {
+            log.warn("Failed to auto-install Kubernetes Metrics Server (non-fatal): {}", ex.getMessage());
+        }
+    }
+
     private void deployArgoCdIfMissing(KubernetesClient client, ClusterAggregate cluster) {
         if (isArgoCdInstalled(client)) {
             log.info("Argo CD is already installed in namespace 'argocd' on cluster '{}'. Skipping bootstrap install.", cluster.getName());
@@ -3055,6 +3349,34 @@ public class Fabric8ClusterBootstrapAdapter implements ClusterBootstrapPort {
                     .build();
 
             client.apps().deployments().inNamespace("argocd").resource(agentDep).forceConflicts().serverSideApply();
+
+            // 5. Allow argocd-agent to reach argocd-redis:6379 when CNI enforces NetworkPolicies (e.g., Calico on Kubespray)
+            var agentRedisNetPol = new io.fabric8.kubernetes.api.model.networking.v1.NetworkPolicyBuilder()
+                    .withNewMetadata()
+                    .withName("argocd-agent-allow-redis")
+                    .withNamespace("argocd")
+                    .addToLabels("app.kubernetes.io/part-of", "argocd-agent")
+                    .endMetadata()
+                    .withNewSpec()
+                    .withNewPodSelector()
+                    .addToMatchLabels("app.kubernetes.io/name", "argocd-redis")
+                    .endPodSelector()
+                    .withPolicyTypes("Ingress")
+                    .addNewIngress()
+                    .addNewFrom()
+                    .withNewPodSelector()
+                    .addToMatchLabels("app.kubernetes.io/name", "argocd-agent")
+                    .endPodSelector()
+                    .endFrom()
+                    .addNewPort()
+                    .withProtocol("TCP")
+                    .withNewPort(6379)
+                    .endPort()
+                    .endIngress()
+                    .endSpec()
+                    .build();
+            client.network().v1().networkPolicies().inNamespace("argocd").resource(agentRedisNetPol).forceConflicts().serverSideApply();
+
             log.info("Deployed argocd-agent (id={}, auth={}, mode={}) in namespace 'argocd' on cluster '{}' targeting principal {}:{}",
                     agentIdentity, authMethod, agentMode, cluster.getName(), principalHost, principalPort);
 

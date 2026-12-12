@@ -1,0 +1,53 @@
+---
+# =============================================================================
+# Enterprise Automated etcd Snapshot Backup Playbook (Kubespray / kubeadm)
+# Installs a scheduled cron job on master01 taking encrypted etcdctl snapshots
+# every 6 hours, retaining 14 snapshots locally and optionally syncing to S3/GCS.
+# =============================================================================
+- name: Configure automated etcd snapshot backups on master01
+  hosts: kube_control_plane[0]
+  become: true
+  gather_facts: false
+  vars:
+    etcd_backup_dir: /var/backups/a8s-etcd
+    etcd_snapshot_cron: "0 */6 * * *"
+    etcd_s3_bucket: ""
+    etcd_s3_endpoint: ""
+  tasks:
+    - name: Create etcd backup directory
+      ansible.builtin.file:
+        path: "{{ etcd_backup_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Install etcd snapshot backup script
+      ansible.builtin.copy:
+        dest: /usr/local/bin/a8s-etcd-backup.sh
+        mode: '0700'
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          TS="$(date -u +%Y%m%dT%H%M%SZ)"
+          OUT="{{ etcd_backup_dir }}/etcd-${TS}.db"
+          ETCDCTL_API=3 etcdctl \
+            --endpoints=https://127.0.0.1:2379 \
+            --cacert=/etc/ssl/etcd/ssl/ca.pem \
+            --cert=/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}.pem \
+            --key=/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}-key.pem \
+            snapshot save "${OUT}"
+          gzip -f "${OUT}"
+          # Keep last 14 snapshots locally
+          ls -1t {{ etcd_backup_dir }}/etcd-*.db.gz | tail -n +15 | xargs -r rm -f
+          if [[ -n "{{ etcd_s3_bucket }}" ]] && command -v aws >/dev/null 2>&1; then
+            ENDPOINT_ARG=""
+            if [[ -n "{{ etcd_s3_endpoint }}" ]]; then ENDPOINT_ARG="--endpoint-url {{ etcd_s3_endpoint }}"; fi
+            aws s3 cp $ENDPOINT_ARG "${OUT}.gz" "s3://{{ etcd_s3_bucket }}/{{ cluster_id | default('cluster') }}/etcd-${TS}.db.gz"
+          fi
+
+    - name: Schedule 6-hourly etcd backup cron job
+      ansible.builtin.cron:
+        name: "a8s-automated-etcd-snapshot"
+        minute: "0"
+        hour: "*/6"
+        job: "/usr/local/bin/a8s-etcd-backup.sh >> /var/log/a8s-etcd-backup.log 2>&1"
+      ignore_errors: true

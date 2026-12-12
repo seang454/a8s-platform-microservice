@@ -43,6 +43,7 @@ public class AdminClusterController {
     private final AgentSessionRegistry agentSessionRegistry;
     private final AgentWebSocketHandler agentWebSocketHandler;
     private final ClusterHealthAgentService clusterHealthAgentService;
+    private final co.istad.cluster.application.agent.ExecTicketService execTicketService;
     private final ClusterRepositoryPort clusterRepositoryPort;
 
     @Autowired(required = false)
@@ -59,6 +60,7 @@ public class AdminClusterController {
 
     public record UpdateManagedClusterRequest(
             String planTierTag,
+            String ownershipType,
             String name,
             ClusterEnvironment environment
     ) {}
@@ -166,6 +168,10 @@ public class AdminClusterController {
                     if (request != null && request.planTierTag() != null && !request.planTierTag().isBlank()) {
                         cluster.setPlanTierTag(normalizePlanTierTag(request.planTierTag()));
                     }
+                    if (request != null && request.ownershipType() != null && !request.ownershipType().isBlank()) {
+                        String normalizedOwnership = "MANAGED".equalsIgnoreCase(request.ownershipType().trim()) ? "MANAGED" : "BYOC";
+                        cluster.setOwnershipType(normalizedOwnership);
+                    }
                     if (request != null && request.name() != null && !request.name().isBlank()) {
                         cluster.setName(request.name().trim());
                     }
@@ -200,6 +206,237 @@ public class AdminClusterController {
     public ResponseEntity<ClusterHealthAgentService.ClusterHealthResponse> getClusterHealth(@PathVariable UUID id) {
         return getClusterUseCase.getClusterById(id)
                 .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.fetchClusterHealth(cluster.getId())))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/k8s/overview")
+    public ResponseEntity<ClusterHealthAgentService.K8sDashboardOverview> getK8sOverview(
+            @PathVariable UUID id,
+            @RequestParam(required = false) String namespace
+    ) {
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.fetchDashboardOverview(cluster.getId(), namespace)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/k8s/resources")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceListResponse> getK8sResources(
+            @PathVariable UUID id,
+            @RequestParam String kind,
+            @RequestParam(required = false) String namespace
+    ) {
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.fetchResources(cluster.getId(), kind, namespace)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/k8s/pods/{namespace}/{podName}/logs")
+    public ResponseEntity<ClusterHealthAgentService.K8sPodLogsResponse> getK8sPodLogs(
+            @PathVariable UUID id,
+            @PathVariable String namespace,
+            @PathVariable String podName,
+            @RequestParam(required = false) String container,
+            @RequestParam(defaultValue = "200") int tailLines
+    ) {
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.fetchPodLogs(cluster.getId(), namespace, podName, container, tailLines)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @DeleteMapping("/{id}/k8s/pods/{namespace}/{podName}")
+    public ResponseEntity<ClusterHealthAgentService.K8sActionResponse> deleteK8sPod(
+            @PathVariable UUID id,
+            @PathVariable String namespace,
+            @PathVariable String podName
+    ) {
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.deletePod(cluster.getId(), namespace, podName)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    // ------------------------------------------------------------------
+    // Generic Kubernetes resource operations (Edit / Delete / Scale / ...)
+    // ------------------------------------------------------------------
+
+    private static final org.slf4j.Logger K8S_AUDIT = org.slf4j.LoggerFactory.getLogger("k8s-audit");
+
+    private static boolean isSuperAdmin(org.springframework.security.core.Authentication auth) {
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
+    }
+
+    private static String actor(org.springframework.security.core.Authentication auth) {
+        return auth == null ? "unknown" : auth.getName();
+    }
+
+    private ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> forbiddenSecrets() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+                new ClusterHealthAgentService.K8sResourceResponse(false, 403,
+                        "Only SUPER_ADMIN can read or modify Secrets.", ""));
+    }
+
+    private static boolean isSecretKind(String kind) {
+        return kind != null && "secrets".equalsIgnoreCase(kind.trim());
+    }
+
+    private ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> runResourceOp(
+            UUID id,
+            org.springframework.security.core.Authentication auth,
+            String action,
+            String kind,
+            String namespace,
+            String name,
+            java.util.function.Supplier<ClusterHealthAgentService.K8sResourceResponse> operation
+    ) {
+        if (getClusterUseCase.getClusterById(id).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        ClusterHealthAgentService.K8sResourceResponse result = operation.get();
+        K8S_AUDIT.info("actor={} cluster={} action={} kind={} namespace={} name={} success={} status={}",
+                actor(auth), id, action, kind, namespace, name, result.success(), result.statusCode());
+        int status = result.success() ? 200 : (result.statusCode() >= 400 && result.statusCode() < 600 ? result.statusCode() : 502);
+        return ResponseEntity.status(status).body(result);
+    }
+
+    @GetMapping("/{id}/k8s/resource")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> getK8sResource(
+            @PathVariable UUID id,
+            @RequestParam String kind,
+            @RequestParam(required = false) String namespace,
+            @RequestParam String name,
+            org.springframework.security.core.Authentication auth
+    ) {
+        if (isSecretKind(kind) && !isSuperAdmin(auth)) return forbiddenSecrets();
+        return runResourceOp(id, auth, "get", kind, namespace, name,
+                () -> clusterHealthAgentService.getResource(id, kind, namespace, name));
+    }
+
+    @PutMapping("/{id}/k8s/resource")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> updateK8sResource(
+            @PathVariable UUID id,
+            @RequestParam String kind,
+            @RequestParam(required = false) String namespace,
+            @RequestParam String name,
+            @RequestBody String body,
+            org.springframework.security.core.Authentication auth
+    ) {
+        if (isSecretKind(kind) && !isSuperAdmin(auth)) return forbiddenSecrets();
+        return runResourceOp(id, auth, "update", kind, namespace, name,
+                () -> clusterHealthAgentService.updateResource(id, kind, namespace, name, body));
+    }
+
+    @DeleteMapping("/{id}/k8s/resource")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> deleteK8sResource(
+            @PathVariable UUID id,
+            @RequestParam String kind,
+            @RequestParam(required = false) String namespace,
+            @RequestParam String name,
+            org.springframework.security.core.Authentication auth
+    ) {
+        if (isSecretKind(kind) && !isSuperAdmin(auth)) return forbiddenSecrets();
+        return runResourceOp(id, auth, "delete", kind, namespace, name,
+                () -> clusterHealthAgentService.deleteResource(id, kind, namespace, name));
+    }
+
+    public record K8sScaleRequest(String kind, String namespace, String name, Integer replicas) {}
+
+    @PostMapping("/{id}/k8s/resource/scale")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> scaleK8sResource(
+            @PathVariable UUID id,
+            @RequestBody K8sScaleRequest req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        int replicas = req.replicas() == null ? -1 : req.replicas();
+        return runResourceOp(id, auth, "scale", req.kind(), req.namespace(), req.name(),
+                () -> clusterHealthAgentService.scaleResource(id, req.kind(), req.namespace(), req.name(), replicas));
+    }
+
+    public record K8sResourceRef(String kind, String namespace, String name, Boolean flag) {}
+
+    @PostMapping("/{id}/k8s/resource/restart")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> restartK8sResource(
+            @PathVariable UUID id,
+            @RequestBody K8sResourceRef req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        return runResourceOp(id, auth, "restart", req.kind(), req.namespace(), req.name(),
+                () -> clusterHealthAgentService.restartResource(id, req.kind(), req.namespace(), req.name()));
+    }
+
+    @PostMapping("/{id}/k8s/resource/trigger")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> triggerK8sCronJob(
+            @PathVariable UUID id,
+            @RequestBody K8sResourceRef req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        return runResourceOp(id, auth, "trigger", "cronjobs", req.namespace(), req.name(),
+                () -> clusterHealthAgentService.triggerCronJob(id, req.namespace(), req.name()));
+    }
+
+    @PostMapping("/{id}/k8s/resource/suspend")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> suspendK8sCronJob(
+            @PathVariable UUID id,
+            @RequestBody K8sResourceRef req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        boolean suspend = req.flag() == null || req.flag();
+        return runResourceOp(id, auth, suspend ? "suspend" : "resume", "cronjobs", req.namespace(), req.name(),
+                () -> clusterHealthAgentService.setCronJobSuspend(id, req.namespace(), req.name(), suspend));
+    }
+
+    @PostMapping("/{id}/k8s/resource/cordon")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceResponse> cordonK8sNode(
+            @PathVariable UUID id,
+            @RequestBody K8sResourceRef req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        boolean unschedulable = req.flag() == null || req.flag();
+        return runResourceOp(id, auth, unschedulable ? "cordon" : "uncordon", "nodes", null, req.name(),
+                () -> clusterHealthAgentService.setNodeUnschedulable(id, req.name(), unschedulable));
+    }
+
+    public record K8sExecTicketRequest(String namespace, String pod, String container) {}
+
+    public record K8sExecTicketResponse(String ticket, String wsPath, int expiresInSeconds) {}
+
+    /** Mints a single-use ticket for the exec WebSocket. SUPER_ADMIN only. */
+    @PostMapping("/{id}/k8s/exec-ticket")
+    public ResponseEntity<?> issueK8sExecTicket(
+            @PathVariable UUID id,
+            @RequestBody K8sExecTicketRequest req,
+            org.springframework.security.core.Authentication auth
+    ) {
+        if (!isSuperAdmin(auth)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "Only SUPER_ADMIN can open a pod terminal."));
+        }
+        if (getClusterUseCase.getClusterById(id).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        if (req.namespace() == null || req.namespace().isBlank() || req.pod() == null || req.pod().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "namespace and pod are required."));
+        }
+        if (!agentSessionRegistry.isConnected(id)) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("message", "a8s-agent is not connected."));
+        }
+        if (!agentSessionRegistry.supportsExec(id)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("message", "This agent connects over the legacy WebSocket tunnel. Upgrade a8s-agent to enable Exec."));
+        }
+        String ticket = execTicketService.issue(id, actor(auth), req.namespace(), req.pod(), req.container());
+        return ResponseEntity.ok(new K8sExecTicketResponse(ticket, "/api/v1/clusters/exec/ws", 30));
+    }
+
+    @GetMapping("/{id}/k8s/workloads/{kind}/{namespace}/{name}/pods")
+    public ResponseEntity<ClusterHealthAgentService.K8sResourceListResponse> getK8sWorkloadPods(
+            @PathVariable UUID id,
+            @PathVariable String kind,
+            @PathVariable String namespace,
+            @PathVariable String name
+    ) {
+        return getClusterUseCase.getClusterById(id)
+                .map(cluster -> ResponseEntity.ok(clusterHealthAgentService.fetchWorkloadPods(cluster.getId(), kind, namespace, name)))
                 .orElse(ResponseEntity.notFound().build());
     }
 
@@ -245,13 +482,34 @@ public class AdminClusterController {
         }
         return getClusterUseCase.getClusterById(id)
                 .map(cluster -> {
-                    ArgoCdAgentStatusInfo info = clusterBootstrapPort.connectArgoCdAgent(cluster);
-                    cluster.setArgocdAgentStatus(info.status());
-                    if ("CONNECTED".equals(info.status()) || "CONNECTING".equals(info.status())) {
-                        cluster.setArgocdAgentConnectedAt(java.time.Instant.now());
-                    }
+                    cluster.setArgocdAgentStatus("CONNECTING");
                     clusterRepositoryPort.save(cluster);
-                    return ResponseEntity.ok((Object) info);
+                    agentSessionRegistry.appendLog(cluster.getId(), "Connecting Argo CD Agent to Central Hub in background...");
+                    Thread.startVirtualThread(() -> {
+                        try {
+                            ArgoCdAgentStatusInfo info = clusterBootstrapPort.connectArgoCdAgent(cluster);
+                            getClusterUseCase.getClusterById(cluster.getId()).ifPresent(fresh -> {
+                                fresh.setArgocdAgentStatus(info.status());
+                                if ("CONNECTED".equals(info.status()) || "CONNECTING".equals(info.status())) {
+                                    fresh.setArgocdAgentConnectedAt(java.time.Instant.now());
+                                }
+                                clusterRepositoryPort.save(fresh);
+                            });
+                            agentSessionRegistry.appendLog(cluster.getId(), "Argo CD Agent: " + info.status() + " — " + info.message());
+                        } catch (Exception ex) {
+                            getClusterUseCase.getClusterById(cluster.getId()).ifPresent(fresh -> {
+                                fresh.setArgocdAgentStatus("FAILED");
+                                clusterRepositoryPort.save(fresh);
+                            });
+                            agentSessionRegistry.appendLog(cluster.getId(), "FAILED connecting Argo CD Agent: " + ex.getMessage());
+                        }
+                    });
+                    ArgoCdAgentStatusInfo accepted = new ArgoCdAgentStatusInfo(
+                            cluster.getId(), true, true, false, "CONNECTING",
+                            null, "managed",
+                            "Connecting Argo CD Agent to Central Hub in background. Status will update to CONNECTED shortly."
+                    );
+                    return ResponseEntity.ok((Object) accepted);
                 })
                 .orElse(ResponseEntity.notFound().build());
     }

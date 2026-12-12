@@ -1,0 +1,93 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-create-cluster-alert-settings-table
+      author: antigravity
+      changes:
+        - createTable:
+            tableName: cluster_alert_settings
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: workspace_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: cluster_id
+                  type: UUID
+              - column:
+                  name: email_enabled
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: recipient_emails
+                  type: TEXT
+              - column:
+                  name: alert_on_disconnect
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: alert_on_node_unhealthy
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: alert_on_pod_crash
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: alert_on_metric_threshold
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: alert_on_lifecycle
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: cooldown_minutes
+                  type: INT
+                  defaultValueNumeric: 15
+                  constraints:
+                    nullable: false
+              - column:
+                  name: send_resolved_email
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+        - createIndex:
+            tableName: cluster_alert_settings
+            indexName: idx_cluster_alert_settings_workspace
+            columns:
+              - column:
+                  name: workspace_id
+        - createIndex:
+            tableName: cluster_alert_settings
+            indexName: idx_cluster_alert_settings_ws_cluster
+            unique: true
+            columns:
+              - column:
+                  name: workspace_id
+              - column:
+                  name: cluster_id

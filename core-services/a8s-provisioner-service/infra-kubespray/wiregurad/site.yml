@@ -1,0 +1,40 @@
+---
+# =============================================================================
+# Full-Mesh WireGuard Deployment Playbook
+# Sets up encrypted WireGuard full mesh across 7 nodes (GCP + AWS)
+# =============================================================================
+
+- name: Phase 0 - Pre-flight Verification
+  hosts: wireguard
+  gather_facts: false
+  tasks:
+    - name: Verify required variables are defined
+      ansible.builtin.assert:
+        that:
+          - wireguard_ip is defined
+          - (behind_nat | default(false) | bool) or (wireguard_endpoint is defined and (wireguard_endpoint | string | length > 0))
+        fail_msg: "Host {{ inventory_hostname }} is missing wireguard_ip or wireguard_endpoint (required unless behind_nat=true)."
+
+- name: Phase 1 - Common Setup & Key Generation
+  hosts: wireguard
+  gather_facts: false
+  become: true
+  tags: [phase1, common]
+  roles:
+    - role: common
+
+- name: Phase 2 - Deploy WireGuard Full Mesh Configuration & Start Service
+  hosts: wireguard
+  gather_facts: false
+  become: true
+  tags: [phase2, wireguard]
+  roles:
+    - role: wireguard
+
+- name: Phase 3 - Comprehensive 100% WireGuard Mesh Verification
+  hosts: wireguard
+  gather_facts: false
+  become: true
+  tags: [phase3, verify]
+  roles:
+    - role: wireguard_test

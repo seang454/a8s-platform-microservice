@@ -2,7 +2,9 @@ package co.istad.agent.grpc;
 
 import co.istad.agent.config.AgentConfigProperties;
 import co.istad.agent.service.AgentCommandExecutor;
+import co.istad.agent.service.AgentExecSessionManager;
 import co.istad.agent.service.InClusterBootstrapExecutor;
+import co.istad.cluster.grpc.ExecOutput;
 import co.istad.cluster.grpc.AgentHello;
 import co.istad.cluster.grpc.AgentMessage;
 import co.istad.cluster.grpc.AgentTunnelServiceGrpc;
@@ -28,9 +30,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.security.Security;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -43,16 +47,22 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AgentGrpcClientRunner {
 
     private static final int MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024; // 16 MB
+    private static final long STALE_CONNECTION_TIMEOUT_MS = 60_000L; // 60s without PONG/inbound triggers reconnect
 
     private final AgentConfigProperties properties;
     private final InClusterBootstrapExecutor bootstrapExecutor;
     private final AgentCommandExecutor commandExecutor;
+    private final AgentExecSessionManager execSessionManager;
 
     private final AtomicReference<ManagedChannel> activeChannel = new AtomicReference<>();
     private final AtomicReference<StreamObserver<AgentMessage>> activeRequestStream = new AtomicReference<>();
+    private final AtomicLong lastInboundAtMs = new AtomicLong(0L);
 
     @PostConstruct
     public void init() {
+        // Never cache failed DNS lookups (e.g. when pod boots before CoreDNS/Calico is ready)
+        Security.setProperty("networkaddress.cache.negative.ttl", "0");
+        Security.setProperty("networkaddress.cache.ttl", "30");
         connectIfDisconnected();
     }
 
@@ -65,6 +75,13 @@ public class AgentGrpcClientRunner {
     public void heartbeat() {
         StreamObserver<AgentMessage> stream = activeRequestStream.get();
         if (stream != null) {
+            long lastSeen = lastInboundAtMs.get();
+            if (lastSeen > 0 && (System.currentTimeMillis() - lastSeen) > STALE_CONNECTION_TIMEOUT_MS) {
+                log.warn("No gRPC inbound activity/PONG for >{}s; resetting stale tunnel to reconnect...",
+                        STALE_CONNECTION_TIMEOUT_MS / 1000);
+                closeActiveConnection();
+                return;
+            }
             send(stream, AgentMessage.newBuilder().setPing(Ping.getDefaultInstance()).build());
         }
     }
@@ -109,6 +126,7 @@ public class AgentGrpcClientRunner {
             StreamObserver<ServerMessage> responseObserver = new StreamObserver<>() {
                 @Override
                 public void onNext(ServerMessage msg) {
+                    lastInboundAtMs.set(System.currentTimeMillis());
                     handleServerMessage(msg);
                 }
 
@@ -126,6 +144,7 @@ public class AgentGrpcClientRunner {
             };
 
             StreamObserver<AgentMessage> requestStream = stub.connect(responseObserver);
+            lastInboundAtMs.set(System.currentTimeMillis());
             activeChannel.set(channel);
             activeRequestStream.set(requestStream);
 
@@ -213,6 +232,25 @@ public class AgentGrpcClientRunner {
                         .setTeardownResult(TeardownResult.newBuilder().setSuccess(success).build())
                         .build());
             });
+            case EXEC_OPEN -> {
+                var open = msg.getExecOpen();
+                execSessionManager.open(
+                        open.getSessionId(), open.getNamespace(), open.getPod(), open.getContainer(),
+                        open.getCommandList(), open.getTty(),
+                        (sessionId, data, closed, error) -> send(stream, AgentMessage.newBuilder()
+                                .setExecOutput(ExecOutput.newBuilder()
+                                        .setSessionId(sessionId)
+                                        .setData(com.google.protobuf.ByteString.copyFrom(data))
+                                        .setClosed(closed)
+                                        .setError(error == null ? "" : error)
+                                        .build())
+                                .build())
+                );
+            }
+            case EXEC_INPUT -> execSessionManager.input(msg.getExecInput().getSessionId(), msg.getExecInput().getData().toByteArray());
+            case EXEC_RESIZE -> execSessionManager.resize(
+                    msg.getExecResize().getSessionId(), msg.getExecResize().getCols(), msg.getExecResize().getRows());
+            case EXEC_CLOSE -> execSessionManager.close(msg.getExecClose().getSessionId());
             case PONG, PAYLOAD_NOT_SET -> {}
         }
     }
@@ -229,6 +267,8 @@ public class AgentGrpcClientRunner {
     }
 
     private void closeActiveConnection() {
+        lastInboundAtMs.set(0L);
+        execSessionManager.closeAll();
         StreamObserver<AgentMessage> stream = activeRequestStream.getAndSet(null);
         if (stream != null) {
             try {

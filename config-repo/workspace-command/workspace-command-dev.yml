@@ -1,0 +1,7 @@
+a8s:
+  billing:
+    workspace:
+      cron: "0 * * * * *"
+      period: 3m
+      due-soon-window: 1m
+      grace-period: 2m

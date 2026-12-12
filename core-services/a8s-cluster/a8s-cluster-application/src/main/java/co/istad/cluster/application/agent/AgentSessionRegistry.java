@@ -63,6 +63,97 @@ public class AgentSessionRegistry implements ClusterAgentPort, AgentProxyPort {
     public void removeGrpcStream(UUID clusterId, StreamObserver<ServerMessage> observer) {
         activeGrpcStreams.computeIfPresent(clusterId, (id, existing) ->
                 existing == observer ? null : existing);
+        if (!activeGrpcStreams.containsKey(clusterId)) {
+            failExecSessionsFor(clusterId, "Agent disconnected.");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Interactive pod exec sessions (bidirectional over the gRPC tunnel)
+    // ------------------------------------------------------------------
+
+    public interface ExecListener {
+        void onOutput(byte[] data);
+
+        void onClosed(String error);
+    }
+
+    private record ExecSessionRef(UUID clusterId, ExecListener listener) {}
+
+    private final Map<String, ExecSessionRef> execSessions = new ConcurrentHashMap<>();
+
+    public int execSessionCount(UUID clusterId) {
+        int count = 0;
+        for (ExecSessionRef ref : execSessions.values()) {
+            if (ref.clusterId().equals(clusterId)) count++;
+        }
+        return count;
+    }
+
+    public boolean supportsExec(UUID clusterId) {
+        return activeGrpcStreams.containsKey(clusterId);
+    }
+
+    public boolean openExec(UUID clusterId, String sessionId, String namespace, String pod, String container,
+                            List<String> command, ExecListener listener) {
+        if (!supportsExec(clusterId)) return false;
+        execSessions.put(sessionId, new ExecSessionRef(clusterId, listener));
+        boolean sent = sendGrpcMessage(clusterId, ServerMessage.newBuilder()
+                .setExecOpen(co.istad.cluster.grpc.ExecOpen.newBuilder()
+                        .setSessionId(sessionId)
+                        .setNamespace(namespace)
+                        .setPod(pod)
+                        .setContainer(container == null ? "" : container)
+                        .addAllCommand(command == null ? List.of() : command)
+                        .setTty(true)
+                        .build())
+                .build());
+        if (!sent) execSessions.remove(sessionId);
+        return sent;
+    }
+
+    public void sendExecInput(UUID clusterId, String sessionId, byte[] data) {
+        sendGrpcMessage(clusterId, ServerMessage.newBuilder()
+                .setExecInput(co.istad.cluster.grpc.ExecInput.newBuilder()
+                        .setSessionId(sessionId)
+                        .setData(com.google.protobuf.ByteString.copyFrom(data))
+                        .build())
+                .build());
+    }
+
+    public void resizeExec(UUID clusterId, String sessionId, int cols, int rows) {
+        sendGrpcMessage(clusterId, ServerMessage.newBuilder()
+                .setExecResize(co.istad.cluster.grpc.ExecResize.newBuilder()
+                        .setSessionId(sessionId).setCols(cols).setRows(rows).build())
+                .build());
+    }
+
+    public void closeExec(UUID clusterId, String sessionId) {
+        if (execSessions.remove(sessionId) != null) {
+            sendGrpcMessage(clusterId, ServerMessage.newBuilder()
+                    .setExecClose(co.istad.cluster.grpc.ExecClose.newBuilder().setSessionId(sessionId).build())
+                    .build());
+        }
+    }
+
+    public void handleExecOutput(String sessionId, byte[] data, boolean closed, String error) {
+        ExecSessionRef ref = execSessions.get(sessionId);
+        if (ref == null) return;
+        if (data != null && data.length > 0) {
+            ref.listener().onOutput(data);
+        }
+        if (closed) {
+            execSessions.remove(sessionId);
+            ref.listener().onClosed(error);
+        }
+    }
+
+    private void failExecSessionsFor(UUID clusterId, String reason) {
+        for (Map.Entry<String, ExecSessionRef> e : execSessions.entrySet()) {
+            if (e.getValue().clusterId().equals(clusterId) && execSessions.remove(e.getKey(), e.getValue())) {
+                e.getValue().listener().onClosed(reason);
+            }
+        }
     }
 
     @Override

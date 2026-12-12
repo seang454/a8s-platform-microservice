@@ -126,6 +126,10 @@ public class ClusterController {
                 request.storageProvider()
         );
         ClusterAggregate aggregate = createClusterUseCase.createCluster(command);
+        if ("SELL".equalsIgnoreCase(request.planTierTag())) {
+            aggregate.setPlanTierTag("SELL");
+            aggregate = clusterRepositoryPort.save(aggregate);
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(ClusterResponse.from(aggregate));
     }
 
@@ -145,6 +149,13 @@ public class ClusterController {
                 request.storageProvider()
         );
         ClusterAggregate aggregate = createClusterUseCase.createAgentCluster(command);
+        if (Boolean.TRUE.equals(request.autoBootstrap()) || "SELL".equalsIgnoreCase(request.planTierTag())) {
+            aggregate.setPlanTierTag("SELL");
+            aggregate = clusterRepositoryPort.save(aggregate);
+        } else if ("FRESH".equalsIgnoreCase(request.planTierTag())) {
+            aggregate.setPlanTierTag("FRESH");
+            aggregate = clusterRepositoryPort.save(aggregate);
+        }
         String baseUrl = agentProperties.getPublicBaseUrl().replaceAll("/+$", "");
         String manifestUrl = baseUrl + "/api/v1/clusters/install-agent.yaml?token=" + aggregate.getAgentToken();
         String installCommand = "kubectl apply -f \"" + manifestUrl + "\"";
@@ -372,13 +383,34 @@ public class ClusterController {
                     if (!canAccessCluster(cluster, authentication, true)) {
                         return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
                     }
-                    ArgoCdAgentStatusInfo info = clusterBootstrapPort.connectArgoCdAgent(cluster);
-                    cluster.setArgocdAgentStatus(info.status());
-                    if ("CONNECTED".equals(info.status()) || "CONNECTING".equals(info.status())) {
-                        cluster.setArgocdAgentConnectedAt(java.time.Instant.now());
-                    }
+                    cluster.setArgocdAgentStatus("CONNECTING");
                     clusterRepositoryPort.save(cluster);
-                    return ResponseEntity.ok((Object) info);
+                    agentSessionRegistry.appendLog(cluster.getId(), "Connecting Argo CD Agent to Central Hub in background...");
+                    Thread.startVirtualThread(() -> {
+                        try {
+                            ArgoCdAgentStatusInfo info = clusterBootstrapPort.connectArgoCdAgent(cluster);
+                            getClusterUseCase.getClusterById(cluster.getId()).ifPresent(fresh -> {
+                                fresh.setArgocdAgentStatus(info.status());
+                                if ("CONNECTED".equals(info.status()) || "CONNECTING".equals(info.status())) {
+                                    fresh.setArgocdAgentConnectedAt(java.time.Instant.now());
+                                }
+                                clusterRepositoryPort.save(fresh);
+                            });
+                            agentSessionRegistry.appendLog(cluster.getId(), "Argo CD Agent: " + info.status() + " — " + info.message());
+                        } catch (Exception ex) {
+                            getClusterUseCase.getClusterById(cluster.getId()).ifPresent(fresh -> {
+                                fresh.setArgocdAgentStatus("FAILED");
+                                clusterRepositoryPort.save(fresh);
+                            });
+                            agentSessionRegistry.appendLog(cluster.getId(), "FAILED connecting Argo CD Agent: " + ex.getMessage());
+                        }
+                    });
+                    ArgoCdAgentStatusInfo accepted = new ArgoCdAgentStatusInfo(
+                            cluster.getId(), true, true, false, "CONNECTING",
+                            null, "managed",
+                            "Connecting Argo CD Agent to Central Hub in background. Status will update to CONNECTED shortly."
+                    );
+                    return ResponseEntity.ok((Object) accepted);
                 })
                 .orElse(ResponseEntity.notFound().build());
     }

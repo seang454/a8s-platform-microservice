@@ -1,0 +1,61 @@
+databaseChangeLog:
+  - changeSet:
+      id: 006-create-provider-instance-types
+      author: a8s-platform
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            tableExists:
+              tableName: provider_instance_types
+      changes:
+        - createTable:
+            tableName: provider_instance_types
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: provider_id
+                  type: UUID
+                  constraints:
+                    nullable: false
+              - column:
+                  name: instance_type
+                  type: VARCHAR(80)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: vcpu
+                  type: INT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: memory_gb
+                  type: INT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: tier_type
+                  type: VARCHAR(32)
+                  defaultValue: SHARED_CPU
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+        - addForeignKeyConstraint:
+            baseTableName: provider_instance_types
+            baseColumnNames: provider_id
+            constraintName: fk_instance_types_provider
+            referencedTableName: infra_providers
+            referencedColumnNames: id
+            onDelete: CASCADE
+        - addUniqueConstraint:
+            tableName: provider_instance_types
+            columnNames: provider_id, instance_type
+            constraintName: uq_provider_instance_type

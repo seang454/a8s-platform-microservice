@@ -1,0 +1,58 @@
+databaseChangeLog:
+  - changeSet:
+      id: 007-create-infra-metros
+      author: a8s-platform
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            tableExists:
+              tableName: infra_metros
+      changes:
+        - createTable:
+            tableName: infra_metros
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: code
+                  type: VARCHAR(64)
+                  constraints:
+                    nullable: false
+                    unique: true
+              - column:
+                  name: display_name
+                  type: VARCHAR(120)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: country_code
+                  type: VARCHAR(8)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+        - sql:
+            sql: |
+              INSERT INTO infra_metros (id, code, display_name, country_code, created_at)
+              SELECT
+                gen_random_uuid(),
+                m.code,
+                INITCAP(REPLACE(LOWER(m.code), '_', ' ')),
+                m.country_code,
+                NOW()
+              FROM (
+                SELECT
+                  UPPER(TRIM(metro_group)) AS code,
+                  COALESCE(MAX(NULLIF(TRIM(country_code), '')), 'SG') AS country_code
+                FROM infra_regions
+                WHERE metro_group IS NOT NULL AND TRIM(metro_group) <> ''
+                GROUP BY UPPER(TRIM(metro_group))
+              ) m
+              ON CONFLICT (code) DO NOTHING;

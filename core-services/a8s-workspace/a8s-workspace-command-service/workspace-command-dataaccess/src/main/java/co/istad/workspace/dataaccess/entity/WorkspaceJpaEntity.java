@@ -42,6 +42,24 @@ public class WorkspaceJpaEntity {
     @Column(name = "kubernetes_user_name", length = 100)
     private String kubernetesUserName;
 
+    @Column(name = "plan_tier", length = 32)
+    private String planTier;
+
+    @Column(name = "billing_status", length = 32)
+    private String billingStatus;
+
+    @Column(name = "current_period_start")
+    private Instant currentPeriodStart;
+
+    @Column(name = "current_period_end")
+    private Instant currentPeriodEnd;
+
+    @Column(name = "grace_period_ends_at")
+    private Instant gracePeriodEndsAt;
+
+    @Column(name = "last_notified_stage", length = 64)
+    private String lastNotifiedStage;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

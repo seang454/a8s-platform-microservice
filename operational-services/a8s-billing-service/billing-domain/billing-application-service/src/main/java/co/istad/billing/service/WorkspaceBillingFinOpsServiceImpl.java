@@ -40,6 +40,7 @@ public class WorkspaceBillingFinOpsServiceImpl implements WorkspaceBillingFinOps
     private double testPrice;
 
     private final Map<String, PendingQuotaRequest> pendingKhqrRequests = new ConcurrentHashMap<>();
+    private final Map<String, PendingClusterOrder> pendingClusterOrders = new ConcurrentHashMap<>();
     private final Map<String, PendingEducationRequest> pendingEducationRequests = new ConcurrentHashMap<>();
 
     @Override
@@ -216,6 +217,93 @@ public class WorkspaceBillingFinOpsServiceImpl implements WorkspaceBillingFinOps
                 req.attachments(), "APPROVED", req.submittedAt()
         ));
         return Map.of("requestId", requestId, "status", "APPROVED", "planTier", "EDUCATION");
+    }
+
+    @Override
+    public Map<String, Object> createClusterOrderKhqr(UUID userUuid, Map<String, Object> req) {
+        UUID orderId = UUID.randomUUID();
+        String clusterName = asString(req.get("clusterName"));
+        if (clusterName == null) clusterName = "dedicated-k8s";
+        String billingCycle = asString(req.get("billingCycle"));
+        if (billingCycle == null) billingCycle = "HOURLY";
+
+        BigDecimal requestedAmount = parseBigDecimal(req.get("amountUsd"), new BigDecimal("1.00"));
+        if (requestedAmount.compareTo(new BigDecimal("0.01")) < 0) {
+            requestedAmount = new BigDecimal("0.01");
+        }
+        BigDecimal chargeAmount = testMode ? BigDecimal.valueOf(testPrice) : requestedAmount;
+        String billNumber = "A8SK8S-" + orderId.toString().substring(0, 8).toUpperCase(Locale.ROOT);
+        String description = "A8S Dedicated Cluster: " + clusterName + " (" + billingCycle + ")";
+
+        BakongKhqrPort.KhqrGenerationResult khqr = bakongKhqrPort.generateKhqr(chargeAmount, "USD", billNumber, description);
+        PendingClusterOrder order = new PendingClusterOrder(
+                orderId,
+                userUuid,
+                clusterName,
+                billingCycle,
+                khqr.md5(),
+                khqr.qrString(),
+                chargeAmount,
+                false,
+                Instant.now()
+        );
+        pendingClusterOrders.put(khqr.md5(), order);
+        log.info("Generated Bakong KHQR for dedicated cluster order {} (cluster={}, amount=${}, md5={})",
+                orderId, clusterName, chargeAmount, khqr.md5());
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("orderId", orderId.toString());
+        res.put("clusterName", clusterName);
+        res.put("billingCycle", billingCycle);
+        res.put("status", "PENDING_PAYMENT");
+        res.put("qrString", khqr.qrString());
+        res.put("md5", khqr.md5());
+        res.put("amount", chargeAmount);
+        res.put("currency", "USD");
+        res.put("testMode", testMode);
+        return res;
+    }
+
+    @Override
+    public Map<String, Object> checkClusterOrderPaymentStatus(UUID userUuid, String md5) {
+        PendingClusterOrder order = pendingClusterOrders.get(md5);
+        if (order != null && order.paid()) {
+            return Map.of(
+                    "orderId", order.orderId().toString(),
+                    "clusterName", order.clusterName(),
+                    "md5", md5,
+                    "status", "PAID",
+                    "amount", order.amount()
+            );
+        }
+
+        BakongKhqrPort.KhqrPaymentStatus paymentStatus = bakongKhqrPort.checkPaymentStatus(md5);
+        if ("PAID".equalsIgnoreCase(paymentStatus.status())) {
+            synchronized (this) {
+                PendingClusterOrder current = pendingClusterOrders.get(md5);
+                if (current != null && !current.paid()) {
+                    pendingClusterOrders.put(md5, current.markPaid());
+                    order = pendingClusterOrders.get(md5);
+                    log.info("Dedicated cluster order {} PAID via Bakong KHQR (md5={}, tx={})",
+                            current.orderId(), md5, paymentStatus.transactionHash());
+                }
+            }
+            Map<String, Object> paidRes = new LinkedHashMap<>();
+            paidRes.put("orderId", order != null ? order.orderId().toString() : UUID.randomUUID().toString());
+            paidRes.put("clusterName", order != null ? order.clusterName() : "");
+            paidRes.put("md5", md5);
+            paidRes.put("status", "PAID");
+            paidRes.put("amount", order != null ? order.amount() : BigDecimal.ZERO);
+            return paidRes;
+        }
+
+        Map<String, Object> pendingRes = new LinkedHashMap<>();
+        pendingRes.put("orderId", order != null ? order.orderId().toString() : "");
+        pendingRes.put("clusterName", order != null ? order.clusterName() : "");
+        pendingRes.put("md5", md5);
+        pendingRes.put("status", paymentStatus.status());
+        pendingRes.put("amount", order != null ? order.amount() : BigDecimal.ZERO);
+        return pendingRes;
     }
 
     private void applyPlanUpgrade(UUID userUuid, String targetTier, String paymentRef) {
@@ -411,6 +499,31 @@ public class WorkspaceBillingFinOpsServiceImpl implements WorkspaceBillingFinOps
         if (value instanceof Boolean b) return b;
         if (value instanceof String s) return Boolean.parseBoolean(s.trim());
         return fallback;
+    }
+
+    private BigDecimal parseBigDecimal(Object value, BigDecimal fallback) {
+        if (value == null) return fallback;
+        try {
+            return new BigDecimal(String.valueOf(value).trim());
+        } catch (Exception ex) {
+            return fallback;
+        }
+    }
+
+    private record PendingClusterOrder(
+            UUID orderId,
+            UUID userUuid,
+            String clusterName,
+            String billingCycle,
+            String md5,
+            String qrString,
+            BigDecimal amount,
+            boolean paid,
+            Instant createdAt
+    ) {
+        PendingClusterOrder markPaid() {
+            return new PendingClusterOrder(orderId, userUuid, clusterName, billingCycle, md5, qrString, amount, true, createdAt);
+        }
     }
 
     private record PendingQuotaRequest(

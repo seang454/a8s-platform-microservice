@@ -1,0 +1,25 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-add-workspace-billing-lifecycle
+      author: a8s-platform
+      changes:
+        - addColumn:
+            tableName: workspaces
+            columns:
+              - column:
+                  name: plan_tier
+                  type: VARCHAR(32)
+                  defaultValue: FREE
+              - column:
+                  name: billing_status
+                  type: VARCHAR(32)
+                  defaultValue: ACTIVE
+              - column:
+                  name: current_period_start
+                  type: TIMESTAMP
+              - column:
+                  name: current_period_end
+                  type: TIMESTAMP
+              - column:
+                  name: grace_period_ends_at
+                  type: TIMESTAMP

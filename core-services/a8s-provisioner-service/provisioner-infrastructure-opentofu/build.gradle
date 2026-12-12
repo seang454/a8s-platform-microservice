@@ -3,4 +3,5 @@ plugins { id 'java-library' }
 dependencies {
     api project(':core-services:a8s-provisioner-service:provisioner-domain:provisioner-application-service')
     implementation 'org.springframework.boot:spring-boot-starter-webclient'
+    implementation 'io.fabric8:kubernetes-client:6.13.4'
 }

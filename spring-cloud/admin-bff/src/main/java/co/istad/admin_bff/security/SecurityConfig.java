@@ -123,8 +123,8 @@ public class SecurityConfig {
     private ServerLogoutSuccessHandler oidcLogoutSuccessHandler(ReactiveClientRegistrationRepository clientRegistrationRepository) {
         OidcClientInitiatedServerLogoutSuccessHandler handler =
                 new OidcClientInitiatedServerLogoutSuccessHandler(clientRegistrationRepository);
-        handler.setPostLogoutRedirectUri("{baseUrl}/oauth2/authorization/itp-adminbff");
-        handler.setLogoutSuccessUrl(URI.create("/oauth2/authorization/itp-adminbff"));
+        handler.setPostLogoutRedirectUri("{baseUrl}");
+        handler.setLogoutSuccessUrl(URI.create("/"));
         return handler;
     }
 }

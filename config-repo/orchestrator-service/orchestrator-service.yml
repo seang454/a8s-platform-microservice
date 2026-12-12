@@ -72,9 +72,19 @@ axon:
 
 argocd:
   enabled: ${ARGOCD_ENABLED:true}
-  server-url: ${ARGOCD_SERVER_URL:https://argocd-pro.seang.shop}
+  server-url: ${ARGOCD_SERVER_URL:https://argocd-production.seang.shop}
   token: ${ARGOCD_TOKEN:}
   bypass-ssl-verification: true
   default-repo-url: ${GITOPS_REPO_URL:https://github.com/seang454/db-cluster-gitops.git}
   blueprints-repo-url: ${BLUEPRINTS_REPO_URL:https://github.com/seang454/a8s-blueprints.git}
   default-revision: ${GITOPS_DEFAULT_REVISION:master}
+
+jenkins:
+  enabled: ${JENKINS_ENABLED:true}
+  base-url: ${JENKINS_URL:https://jenkins-production.seang.shop}
+  username: ${JENKINS_USERNAME:admin}
+  api-token: ${JENKINS_API_TOKEN:}
+  microservice-job-name: ${JENKINS_MICROSERVICE_JOB:deploy-microservices}
+  default-platform-domain: ${PLATFORM_DOMAIN:seang.shop}
+  gitops-branch: ${GITOPS_BRANCH:main}
+  bypass-ssl-verification: ${JENKINS_BYPASS_SSL:true}

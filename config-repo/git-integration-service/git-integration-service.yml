@@ -87,3 +87,15 @@ docs:
   jenkins-job: ${DOCS_JENKINS_JOB:a8s-documentation}
   jenkins-user: ${DOCS_JENKINS_USER:}
   jenkins-token: ${DOCS_JENKINS_TOKEN:}
+
+# GitHub App & GitLab OAuth (User Repository Integration)
+github:
+  app-id: ${GITHUB_APP_ID:6121932}
+  app-slug: ${GITHUB_APP_SLUG:a8s-access-seang454}
+  private-key: ${GITHUB_APP_PRIVATE_KEY:}
+  private-key-path: ${GITHUB_APP_PRIVATE_KEY_PATH:}
+
+gitlab:
+  client-id: ${GITLAB_CLIENT_ID:}
+  client-secret: ${GITLAB_CLIENT_SECRET:}
+  base-url: ${GITLAB_OAUTH_BASE_URL:https://gitlab.com}

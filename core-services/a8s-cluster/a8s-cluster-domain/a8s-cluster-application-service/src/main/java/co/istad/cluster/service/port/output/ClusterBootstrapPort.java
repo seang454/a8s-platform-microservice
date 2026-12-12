@@ -13,7 +13,12 @@ public interface ClusterBootstrapPort {
     ClusterPreflightReport runPreflightSizing(ClusterAggregate cluster);
     ClusterCompatibilityReport inspectCompatibility(ClusterAggregate cluster);
     boolean executeIdempotentBootstrap(ClusterAggregate cluster, ClusterCompatibilityReport report);
+    default void cancelBootstrap(UUID clusterId) {}
+    default boolean isBootstrapCancelled(UUID clusterId) { return false; }
     default void teardownBootstrappedResources(ClusterAggregate cluster) {}
+    default void teardownBootstrappedResources(ClusterAggregate cluster, java.util.function.Consumer<String> logConsumer) {
+        teardownBootstrappedResources(cluster);
+    }
     default LonghornPortForwardInfo startLonghornPortForward(ClusterAggregate cluster) {
         throw new UnsupportedOperationException("Longhorn port-forward not supported");
     }

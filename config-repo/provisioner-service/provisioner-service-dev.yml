@@ -1,0 +1,9 @@
+a8s:
+  billing:
+    cluster:
+      cron: "0 * * * * *"
+      period: 3m
+      due-soon-window: 1m
+      grace-period: 2m
+      final-warning-after: 2m
+      archive-retention: 4m

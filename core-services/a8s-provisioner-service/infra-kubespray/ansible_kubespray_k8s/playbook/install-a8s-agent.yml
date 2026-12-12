@@ -1,0 +1,86 @@
+---
+# =============================================================================
+# Post-Install Playbook: Install a8s-agent on master01 for BOTH K3s & Kubespray
+# Auto-detects /etc/rancher/k3s/k3s.yaml (K3s) or /etc/kubernetes/admin.conf (K8s)
+# so the new cluster automatically phones home to a8s-cluster (triggering
+# Auto-Bootstrap + Auto-Connect Argo CD Agent).
+# =============================================================================
+# =============================================================================
+# Pre-Agent Play: Ensure Longhorn Storage Prerequisites on ALL Cluster Nodes
+# Guarantees open-iscsi (iscsid) and nfs-common are installed on both K3s and
+# Kubespray (K8s) VMs before a8s-agent triggers Longhorn bootstrap.
+# =============================================================================
+- name: Ensure Longhorn storage prerequisites (open-iscsi, nfs-common) on all nodes
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install open-iscsi and nfs-common
+      ansible.builtin.apt:
+        name:
+          - open-iscsi
+          - nfs-common
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      ignore_errors: true
+
+    - name: Enable and start iscsid service
+      ansible.builtin.systemd:
+        name: iscsid
+        state: started
+        enabled: true
+      ignore_errors: true
+
+- name: Install a8s-agent on Kubernetes / K3s control plane
+  hosts: kube_control_plane[0]:masters[0]
+  become: true
+  gather_facts: false
+  vars:
+    agent_manifest_url: ""
+  tasks:
+    - name: Verify agent_manifest_url is provided
+      ansible.builtin.assert:
+        that:
+          - agent_manifest_url is defined
+          - agent_manifest_url | trim | length > 0
+        fail_msg: "agent_manifest_url extra-var is required to register the cluster with a8s-cluster."
+
+    - name: Check if K3s kubeconfig exists
+      ansible.builtin.stat:
+        path: /etc/rancher/k3s/k3s.yaml
+      register: k3s_kubeconfig
+
+    - name: Select kubeconfig path & kubectl binary
+      ansible.builtin.set_fact:
+        effective_kubeconfig: "{{ '/etc/rancher/k3s/k3s.yaml' if k3s_kubeconfig.stat.exists else '/etc/kubernetes/admin.conf' }}"
+        effective_kubectl: "{{ '/usr/local/bin/kubectl' if k3s_kubeconfig.stat.exists else 'kubectl' }}"
+
+    - name: Wait for Kubernetes API server to be ready
+      ansible.builtin.command:
+        cmd: "{{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} get nodes"
+      register: k8s_nodes
+      retries: 20
+      delay: 6
+      until: k8s_nodes.rc == 0
+      changed_when: false
+
+    - name: Apply a8s-agent manifest
+      ansible.builtin.command:
+        cmd: "{{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} apply -f {{ agent_manifest_url }}"
+      register: apply_result
+
+    - name: Wait for a8s-agent deployment rollout
+      ansible.builtin.command:
+        cmd: "{{ effective_kubectl }} --kubeconfig={{ effective_kubeconfig }} -n a8s-system rollout status deployment/a8s-agent --timeout=120s"
+      register: rollout_result
+      ignore_errors: true
+      changed_when: false
+
+    - name: Print registration result
+      ansible.builtin.debug:
+        msg:
+          - "Kubeconfig: {{ effective_kubeconfig }}"
+          - "Nodes: {{ k8s_nodes.stdout_lines }}"
+          - "Agent Apply: {{ apply_result.stdout_lines }}"
+          - "Rollout: {{ rollout_result.stdout_lines | default(['pending']) }}"

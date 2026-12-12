@@ -1,0 +1,111 @@
+---
+- name: Install K3s & Longhorn storage prerequisites (curl, open-iscsi, nfs-common)
+  ansible.builtin.apt:
+    name:
+      - curl
+      - open-iscsi
+      - nfs-common
+    state: present
+    update_cache: true
+  ignore_errors: true
+
+- name: Enable iscsid for persistent volume storage
+  ansible.builtin.systemd:
+    name: iscsid
+    state: started
+    enabled: true
+  ignore_errors: true
+
+- name: Download K3s install script
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: /tmp/k3s.sh
+    mode: '0755'
+
+- name: Check if systemd-resolved resolv.conf exists
+  ansible.builtin.stat:
+    path: /run/systemd/resolve/resolv.conf
+  register: systemd_resolv_conf
+
+- name: Build K3s master extra flags
+  ansible.builtin.set_fact:
+    effective_node_ip: "{{ k3s_node_ip | default(ansible_host) }}"
+    master1_ip: "{{ hostvars[groups['masters'][0]]['k3s_node_ip'] | default(hostvars[groups['masters'][0]]['ansible_host']) }}"
+    resolv_flag: "{{ '--resolv-conf /run/systemd/resolve/resolv.conf' if systemd_resolv_conf.stat.exists else '' }}"
+    flannel_flag: "{{ '--flannel-iface ' ~ k3s_flannel_iface if (k3s_flannel_iface | default('') | length > 0) else '' }}"
+    secrets_enc_flag: "{{ '--secrets-encryption' if (k3s_secrets_encryption | default(true) | bool) else '' }}"
+    etcd_s3_flags: >-
+      {{
+        (
+          '--etcd-s3 --etcd-snapshot-schedule-cron="0 */6 * * *" --etcd-snapshot-retention=14'
+          ~ ' --etcd-s3-bucket=' ~ k3s_etcd_s3_bucket
+          ~ (' --etcd-s3-endpoint=' ~ k3s_etcd_s3_endpoint if (k3s_etcd_s3_endpoint | default('') | length > 0) else '')
+          ~ (' --etcd-s3-access-key=' ~ k3s_etcd_s3_access_key if (k3s_etcd_s3_access_key | default('') | length > 0) else '')
+          ~ (' --etcd-s3-secret-key=' ~ k3s_etcd_s3_secret_key if (k3s_etcd_s3_secret_key | default('') | length > 0) else '')
+        )
+        if (k3s_etcd_s3_bucket | default('') | length > 0)
+        else '--etcd-snapshot-schedule-cron="0 */6 * * *" --etcd-snapshot-retention=14'
+      }}
+    tls_san_list: >-
+      {{
+        (['127.0.0.1'])
+        + ([keepalived_vip] if (keepalived_vip | default('') | length > 0) else [])
+        + ([hostvars[groups['masters'][0]]['k3s_public_ip']] if (hostvars[groups['masters'][0]]['k3s_public_ip'] | default('') | length > 0) else [])
+        + [hostvars[groups['masters'][0]]['k3s_node_ip'] | default(hostvars[groups['masters'][0]]['ansible_host'])]
+        + [k3s_node_ip | default(ansible_host)]
+        | unique | select('truthy') | list
+      }}
+
+- name: Install First Master (Cluster Init)
+  ansible.builtin.shell: |
+    INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_TOKEN="{{ k3s_token }}" /tmp/k3s.sh server \
+      --cluster-init \
+      {% for san in tls_san_list %}--tls-san {{ san }} {% endfor %} \
+      --node-ip {{ effective_node_ip }} \
+      {{ secrets_enc_flag }} \
+      {{ etcd_s3_flags }} \
+      {{ flannel_flag }} \
+      {{ resolv_flag }}
+  args:
+    creates: /usr/local/bin/k3s
+  when: inventory_hostname == groups['masters'][0]
+
+- name: Wait for First Master API (6443) to be ready
+  ansible.builtin.wait_for:
+    host: "{{ master1_ip }}"
+    port: 6443
+    delay: 5
+    timeout: 300
+  when: inventory_hostname != groups['masters'][0]
+
+- name: Install Remaining Voting HA Masters (etcd members)
+  ansible.builtin.shell: |
+    INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_TOKEN="{{ k3s_token }}" /tmp/k3s.sh server \
+      --server https://{{ master1_ip }}:6443 \
+      {% for san in tls_san_list %}--tls-san {{ san }} {% endfor %} \
+      --node-ip {{ effective_node_ip }} \
+      {{ secrets_enc_flag }} \
+      {{ flannel_flag }} \
+      {{ resolv_flag }}
+  args:
+    creates: /usr/local/bin/k3s
+  throttle: 1
+  when:
+    - inventory_hostname != groups['masters'][0]
+    - not (k3s_disable_etcd | default(false) | bool)
+
+- name: Install Stateless Control-Plane Masters (--disable-etcd for odd quorum)
+  ansible.builtin.shell: |
+    INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_TOKEN="{{ k3s_token }}" /tmp/k3s.sh server \
+      --server https://{{ master1_ip }}:6443 \
+      --disable-etcd \
+      {% for san in tls_san_list %}--tls-san {{ san }} {% endfor %} \
+      --node-ip {{ effective_node_ip }} \
+      {{ secrets_enc_flag }} \
+      {{ flannel_flag }} \
+      {{ resolv_flag }}
+  args:
+    creates: /usr/local/bin/k3s
+  when:
+    - inventory_hostname != groups['masters'][0]
+    - k3s_disable_etcd | default(false) | bool

@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 010-add-cluster-billing-notified-stage
+      author: a8s-platform
+      changes:
+        - addColumn:
+            tableName: provisioned_clusters
+            columns:
+              - column:
+                  name: last_notified_stage
+                  type: VARCHAR(64)

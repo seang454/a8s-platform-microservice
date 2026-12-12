@@ -3,6 +3,7 @@ package co.istad.cluster.message.publisher;
 import co.istad.a8scommonevents.A8sEvent;
 import co.istad.a8scommonevents.A8sKafkaTopics;
 import co.istad.cluster.domain.aggregate.ClusterAggregate;
+import co.istad.cluster.service.dto.ClusterAlertPayload;
 import co.istad.cluster.service.port.output.ClusterEventPublisherPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,6 +35,29 @@ public class ClusterEventKafkaPublisher implements ClusterEventPublisherPort {
     @Override
     public void publishClusterDeleted(ClusterAggregate cluster) {
         sendSafely("CLUSTER_DELETED", cluster);
+    }
+
+    @Override
+    public void publishClusterAlertFired(ClusterAlertPayload payload) {
+        sendAlertSafely("CLUSTER_ALERT_FIRED", payload);
+    }
+
+    @Override
+    public void publishClusterAlertResolved(ClusterAlertPayload payload) {
+        sendAlertSafely("CLUSTER_ALERT_RESOLVED", payload);
+    }
+
+    private void sendAlertSafely(String eventType, ClusterAlertPayload payload) {
+        if (payload == null || payload.clusterId() == null) {
+            return;
+        }
+        try {
+            A8sEvent<ClusterAlertPayload> event = new A8sEvent<>(eventType, payload.clusterId(), payload);
+            log.info("Publishing {} ({}) for cluster '{}'", eventType, payload.alertKey(), payload.clusterName());
+            kafkaTemplate.send(A8sKafkaTopics.CLUSTER_EVENTS, payload.clusterId().toString(), event);
+        } catch (Exception ex) {
+            log.warn("Failed to publish {} for cluster {}: {}", eventType, payload.clusterId(), ex.getMessage());
+        }
     }
 
     private void sendSafely(String eventType, ClusterAggregate cluster) {

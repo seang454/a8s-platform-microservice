@@ -18,3 +18,15 @@ Thumbs.db
 
 # Log files
 *.log
+
+
+# OpenTofu / Terraform & Ansible Provisioner artifacts (never commit binaries, state, or secrets)
+**/.terraform/
+**/.terraform.lock.hcl
+**/*.tfstate
+**/*.tfstate.*
+**/terraform.tfvars
+**/terraform.tfstate.d/
+**/wg-keys/
+**/wiregurad/keys/
+**/wiregurad/inventory/hosts.ini
